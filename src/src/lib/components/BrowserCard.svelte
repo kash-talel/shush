@@ -28,10 +28,16 @@
   let secondsLeft = $state(0);
 
   async function refresh() {
+    // Separate calls, so a failing bridge (e.g. the vault just locked) does not
+    // leave the browser-support toggle on a stale state.
     try {
       info = await bridgeState();
-      support = await browserSupportStatus();
       secondsLeft = info.code?.seconds_left ?? 0;
+    } catch (e) {
+      error = toCmdError(e);
+    }
+    try {
+      support = await browserSupportStatus();
     } catch (e) {
       error = toCmdError(e);
     }
@@ -55,9 +61,19 @@
     } catch (e) {
       error = toCmdError(e);
     } finally {
-      busy = false;
+      // Stay busy until the refresh lands, so a second click cannot race it.
       await refresh();
+      busy = false;
     }
+  }
+
+  async function toggleSupport(box: HTMLInputElement) {
+    await run(async () => {
+      support = await setBrowserSupport(box.checked);
+    });
+    // A failed save leaves `support` unchanged, so Svelte would not reset the
+    // box the user just clicked: show the real registration state.
+    box.checked = support?.enabled ?? false;
   }
 
   const showCode = $derived(info?.code != null && secondsLeft > 0);
@@ -79,7 +95,7 @@
       class="mt-0.5"
       checked={support?.enabled ?? false}
       disabled={busy || support === null}
-      onchange={(e) => run(() => setBrowserSupport(e.currentTarget.checked))}
+      onchange={(e) => toggleSupport(e.currentTarget)}
     />
     <span>
       Allow browsers to talk to shush (Chrome, Edge, Firefox). Registers for your Windows user only; no
