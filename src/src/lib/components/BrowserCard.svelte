@@ -60,6 +60,13 @@
     }
   }
 
+  async function toggleSupport(box: HTMLInputElement) {
+    await run(() => setBrowserSupport(box.checked));
+    // A failed save leaves `support` unchanged, so Svelte would not reset the
+    // box the user just clicked: show the real registration state.
+    box.checked = support?.enabled ?? false;
+  }
+
   const showCode = $derived(info?.code != null && secondsLeft > 0);
   const countdown = $derived(`${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}`);
 </script>
@@ -79,7 +86,7 @@
       class="mt-0.5"
       checked={support?.enabled ?? false}
       disabled={busy || support === null}
-      onchange={(e) => run(() => setBrowserSupport(e.currentTarget.checked))}
+      onchange={(e) => toggleSupport(e.currentTarget)}
     />
     <span>
       Allow browsers to talk to shush (Chrome, Edge, Firefox). Registers for your Windows user only; no
