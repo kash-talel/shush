@@ -124,7 +124,7 @@ fn valid_request(host: &str, path: &str, user_agent: &str) -> bool {
 
 /// Parses a download URL: `https` on the default port, a host name, no credentials.
 pub(crate) fn download_target(url: &str) -> Result<url::Url, NetError> {
-    let bad = || NetError::Io("download URL is not an allowed https URL".into());
+    let bad = || NetError::Refused("download URL is not an allowed https URL".into());
     let u = url::Url::parse(url).map_err(|_| bad())?;
     let named_host = matches!(u.host(), Some(url::Host::Domain(h)) if !h.is_empty());
     if u.scheme() != "https"
@@ -141,7 +141,9 @@ pub(crate) fn download_target(url: &str) -> Result<url::Url, NetError> {
 /// `(host, path?query)` of a URL accepted by [`download_target`]; the fragment is dropped.
 #[cfg_attr(not(feature = "network"), allow(dead_code))]
 fn request_parts(u: &url::Url) -> Result<(String, String), NetError> {
-    let host = u.host_str().ok_or_else(|| NetError::Io("bad URL".into()))?;
+    let host = u
+        .host_str()
+        .ok_or_else(|| NetError::Refused("bad URL".into()))?;
     let mut path = u.path().to_owned();
     if let Some(q) = u.query() {
         path.push('?');
@@ -186,11 +188,16 @@ fn connect_within<T>(
     Err(last_err)
 }
 
+/// Size of one socket read.
+const FILL_BYTES: usize = 64 * 1024;
+
 /// Pull-based reader over a response: bytes already read past the head first, then the socket.
 /// Checks the deadline and the gate before every socket read.
 struct Pull<'a, R> {
     r: &'a mut R,
+    /// Fixed read buffer; only `buf[..len]` is data.
     buf: Vec<u8>,
+    len: usize,
     pos: usize,
     eof: bool,
     deadline: std::time::Instant,
@@ -200,30 +207,31 @@ struct Pull<'a, R> {
 impl<R: std::io::Read> Pull<'_, R> {
     /// Unconsumed bytes, reading more if none are buffered. Empty means end of stream.
     fn fill(&mut self) -> Result<&[u8], NetError> {
-        if self.pos == self.buf.len() && !self.eof {
+        if self.pos == self.len && !self.eof {
             (self.gate)()?;
             if std::time::Instant::now() > self.deadline {
                 return Err(NetError::Io("timed out".into()));
             }
-            self.buf.resize(64 * 1024, 0);
+            if self.buf.is_empty() {
+                self.buf = vec![0; FILL_BYTES];
+            }
             self.pos = 0;
+            self.len = 0;
             match self.r.read(&mut self.buf) {
                 Ok(n) => {
-                    self.buf.truncate(n);
+                    self.len = n;
                     self.eof = n == 0;
                 }
                 // A peer that closes without close_notify: completeness is checked by length.
                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    self.buf.clear();
                     self.eof = true;
                 }
                 Err(e) => {
-                    self.buf.clear();
                     return Err(NetError::Io(e.to_string()));
                 }
             }
         }
-        Ok(&self.buf[self.pos..])
+        Ok(&self.buf[self.pos..self.len])
     }
 
     fn consume(&mut self, n: usize) {
@@ -271,10 +279,12 @@ pub(crate) fn read_download<R: std::io::Read>(
     deadline: std::time::Instant,
     gate: &dyn Fn() -> Result<(), NetError>,
 ) -> Result<Hop, NetError> {
-    let err = |m: &str| NetError::Io(m.into());
+    // A response that retrying cannot change (see `NetError::Refused`).
+    let err = |m: &str| NetError::Refused(m.into());
     let mut p = Pull {
         r,
         buf: Vec::new(),
+        len: 0,
         pos: 0,
         eof: false,
         deadline,
@@ -326,6 +336,10 @@ pub(crate) fn read_download<R: std::io::Read>(
                 .filter(|l| !l.is_empty())
                 .map(Hop::Redirect)
                 .ok_or_else(|| err("redirect without a location"));
+        }
+        // A server hiccup may pass; a 404 or 403 will not.
+        "408" | "425" | "429" | "500" | "502" | "503" | "504" => {
+            return Err(NetError::Io("unexpected HTTP status".into()))
         }
         _ => return Err(err("unexpected HTTP status")),
     }
@@ -399,8 +413,11 @@ pub enum NetError {
     /// Built without the `network` feature.
     NotCompiledIn,
     #[error("Network error: {0}")]
-    /// The OS refused the socket.
+    /// The OS refused the socket, or the exchange failed in a way a retry may fix.
     Io(String),
+    #[error("Network error: {0}")]
+    /// The server's answer cannot change on a retry (404, wrong size, bad redirect).
+    Refused(String),
 }
 
 /// The one switch. Starts air-gapped.
@@ -677,7 +694,7 @@ impl NetGate {
             for _ in 0..=MAX_REDIRECTS {
                 let (host, path) = request_parts(&target)?;
                 if !valid_request(&host, &path, user_agent) {
-                    return Err(NetError::Io("invalid request".into()));
+                    return Err(NetError::Refused("invalid request".into()));
                 }
                 let mut tls = self.tls_request(&host, &path, user_agent, stall, deadline)?;
                 match read_download(&mut tls, out, expected_len, deadline, &|| self.check())? {
@@ -685,12 +702,12 @@ impl NetGate {
                     Hop::Redirect(location) => {
                         target = target
                             .join(&location)
-                            .map_err(|_| NetError::Io("bad redirect".into()))
+                            .map_err(|_| NetError::Refused("bad redirect".into()))
                             .and_then(|u| download_target(u.as_str()))?;
                     }
                 }
             }
-            Err(NetError::Io("too many redirects".into()))
+            Err(NetError::Refused("too many redirects".into()))
         }
     }
 

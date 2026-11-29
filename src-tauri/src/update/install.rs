@@ -38,7 +38,8 @@ pub const HIGHEST_SEEN_FILE: &str = "update-seen.json";
 /// Arguments for the Tauri NSIS installer: passive UI, relaunch the app afterwards, update mode
 /// (keeps shortcuts and settings as they are).
 pub const INSTALLER_ARGS: [&str; 3] = ["/P", "/R", "/UPDATE"];
-/// Download tries before giving up (network errors only).
+/// Download tries before giving up (transient network errors only; a refusal such as a 404 or a
+/// wrong size is final).
 pub const ATTEMPTS: usize = 3;
 /// Longest wait for a connect or a single read.
 const STALL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -422,6 +423,16 @@ pub(super) fn open_sealed(path: &Path) -> std::io::Result<File> {
     o.open(path)
 }
 
+/// Waits a little before try `attempt + 1`, so a short network blip does not eat every try.
+fn backoff(attempt: usize) {
+    #[cfg(not(test))]
+    std::thread::sleep(std::time::Duration::from_millis(
+        500 << (attempt - 1).min(4),
+    ));
+    #[cfg(test)]
+    let _ = attempt;
+}
+
 /// Streams the installer into `path`, retrying network failures. Deletes the file on failure.
 fn fetch_installer(src: &dyn Source, release: &ReleaseManifest, path: &Path) -> Result<(), Fail> {
     let cleanup = |f: Fail| {
@@ -453,6 +464,7 @@ fn fetch_installer(src: &dyn Source, release: &ReleaseManifest, path: &Path) -> 
                 )));
             }
             Err(NetError::Io(_)) if attempt < ATTEMPTS => {
+                backoff(attempt);
                 // Start over: the partial bytes are thrown away.
                 if let Err(e) = file.set_len(0).and_then(|()| file.rewind()) {
                     drop(file);
@@ -476,8 +488,15 @@ fn fetch_installer(src: &dyn Source, release: &ReleaseManifest, path: &Path) -> 
 /// Downloads and verifies the update the user agreed to (see the module docs). On success the
 /// installer is staged and `highest_seen` is raised; on failure nothing is left behind.
 pub fn download(src: &dyn Source, req: &Request<'_>) -> Result<Staged, Fail> {
-    let release = verified_release(src, req)?;
-    let sig = installer_signature(src, &release)?;
+    let mut release = verified_release(src, req)?;
+    let sig = match installer_signature(src, &release) {
+        // A deploy landed between `release.json` and `latest.json`: look once more.
+        Err(f) if f.code == "UPDATE_FEED_MISMATCH" => {
+            release = verified_release(src, req)?;
+            installer_signature(src, &release)?
+        }
+        r => r?,
+    };
     // The version is signed and semver-checked, so it is safe in a file name.
     let name = format!("shush_{}_x64-setup.exe", release.version);
     crate::os::private_dir::create_fresh(req.dir).map_err(|e| storage_fail(&e))?;

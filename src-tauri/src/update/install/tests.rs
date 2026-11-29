@@ -144,12 +144,16 @@ enum Dl {
     NetErr,
     /// Write half, then the gate closes.
     AirGap,
+    /// A final refusal (404, wrong size): retrying cannot help.
+    Refused,
 }
 
 struct Src {
     files: RefCell<HashMap<String, Vec<u8>>>,
     /// Replaces `files` after the first complete feed fetch (a deploy between two checks).
     next: RefCell<Option<HashMap<String, Vec<u8>>>>,
+    /// Replaces `files` after `latest.json` was served (a deploy between it and the release).
+    after_latest: RefCell<Option<HashMap<String, Vec<u8>>>>,
     body: Vec<u8>,
     script: RefCell<Vec<Dl>>,
     downloads: Cell<usize>,
@@ -160,6 +164,7 @@ impl Src {
         Self {
             files: RefCell::new(files),
             next: RefCell::new(None),
+            after_latest: RefCell::new(None),
             body: fx.installer.clone(),
             script: RefCell::new(script),
             downloads: Cell::new(0),
@@ -177,6 +182,11 @@ impl Fetch for Src {
             .ok_or_else(|| NetError::Io("404".into()));
         if path.ends_with("release.json.minisig") {
             if let Some(n) = self.next.borrow_mut().take() {
+                *self.files.borrow_mut() = n;
+            }
+        }
+        if path.ends_with("latest.json") {
+            if let Some(n) = self.after_latest.borrow_mut().take() {
                 *self.files.borrow_mut() = n;
             }
         }
@@ -207,6 +217,7 @@ impl Source for Src {
                 out.write_all(half).unwrap();
                 Err(NetError::Io("connection reset".into()))
             }
+            Dl::Refused => Err(NetError::Refused("unexpected HTTP status".into())),
             Dl::AirGap => {
                 out.write_all(half).unwrap();
                 Err(NetError::AirGapped)
@@ -544,4 +555,31 @@ fn live_download_verifies_with_pinned_keys() {
     assert_eq!(s.version(), version);
     assert_eq!(load_highest_seen(&d.state), Some(version));
     s.discard();
+}
+
+#[test]
+fn refusals_are_not_retried() {
+    let fx = Fx::new();
+    let d = dirs();
+    let src = Src::new(&fx, fx.feed("0.2.0"), vec![Dl::Refused; ATTEMPTS]);
+    assert_eq!(code(run(&fx, &src, &d, "0.2.0")), "UPDATE_DOWNLOAD_FAILED");
+    assert_eq!(src.downloads.get(), 1);
+    assert_clean(&d);
+}
+
+#[test]
+fn latest_json_deploy_race_is_retried_once() {
+    let fx = Fx::new();
+    let d = dirs();
+    let stale = fx.feed_with(
+        "0.2.0",
+        Latest {
+            version: "0.2.1",
+            url: URL,
+            sig: Some(fx.good_sig()),
+        },
+    );
+    let src = Src::new(&fx, stale, vec![]);
+    *src.after_latest.borrow_mut() = Some(fx.feed("0.2.0"));
+    assert_eq!(run(&fx, &src, &d, "0.2.0").unwrap().version(), "0.2.0");
 }

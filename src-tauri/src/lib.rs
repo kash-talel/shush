@@ -3829,7 +3829,17 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
                 update::kind::detect_current(&app.package_info().name);
             // Installers left by a killed download or a finished install are never reused.
             if let Ok(dir) = update_dir(app.handle()) {
-                let _ = os::private_dir::remove(&dir);
+                if os::private_dir::remove(&dir).is_err() {
+                    // The installer that relaunched us (`/R`) may still be running from here.
+                    std::thread::spawn(move || {
+                        for _ in 0..6 {
+                            std::thread::sleep(std::time::Duration::from_secs(10));
+                            if os::private_dir::remove(&dir).is_ok() {
+                                break;
+                            }
+                        }
+                    });
+                }
             }
             spawn_update_checker(app.handle().clone());
             spawn_vault_watcher(app.handle().clone());
