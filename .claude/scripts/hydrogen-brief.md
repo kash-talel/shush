@@ -1,4 +1,4 @@
-You are preparing a short brief for a Claude coding agent that will resolve the GitHub issue below in shush, a Tauri v2 + Svelte 5 password manager for Windows where security matters. This directory is a copy of the repository at main (no git history). Your brief saves the agent from exploring the code base from scratch, and the agent checks every pointer against the code, so give exact leads and say "unsure" where you are.
+You are preparing a short brief for a Claude coding agent that will resolve the GitHub issue below in {{description}}. This directory is a copy of the repository at main (no git history). Your brief saves the agent from exploring the code base from scratch, and the agent checks every pointer against the code, so give exact leads and say "unsure" where you are.
 
 Rules:
 - Do NOT edit, create or delete any file. Do NOT build, run tests or install anything. Read code only.
@@ -11,7 +11,7 @@ Find:
 - The spec sections that govern it (docs/spec/, docs/FORMAT.md, docs/testing/).
 - Existing tests to extend, or the closest test to copy for a new one.
 - What an implementer is likely to get wrong here. Earlier reviews show these are missed most:
-  compatibility with vaults, settings, configs or refs written by an earlier version; error and
+  compatibility with {{compatNotes}}, settings, configs or refs written by an earlier version; error and
   early-return paths (wipe secrets, release locks, fail closed); extreme values (zero, empty,
   maximum, overflow); defaults of external tools, actions and libraries; Windows vs Unix
   behaviour; whether a cancel, lock or timeout really stops work in progress.

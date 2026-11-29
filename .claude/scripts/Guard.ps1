@@ -2,7 +2,7 @@
 #
 #     Invoke-Exclusive -Name 'routing' -Action { ...short critical section... }
 #
-# The lock is an exclusive open (FileShare.None) of .git/shush-locks/<Name>.lock in the shared
+# The lock is an exclusive open (FileShare.None) of .git/<project-id>-locks/<Name>.lock in the shared
 # git dir, so every worktree and every runner contends on the same file.
 #
 # Why this is enough (and why there is no PID bookkeeping):
@@ -15,10 +15,12 @@
 # Keep critical sections to pure file I/O measured in milliseconds. Long work (gh, git, cargo)
 # belongs outside the lock; re-read shared state inside it before writing.
 
-function Get-ShushLockDir {
+. (Join-Path $PSScriptRoot 'Project.ps1')
+
+function Get-KitLockDir {
     $common = (& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir 2>$null)
-    if ($LASTEXITCODE -ne 0 -or -not $common) { throw 'Guard: not inside the shush git repository' }
-    $dir = Join-Path ([IO.Path]::GetFullPath($common.Trim())) 'shush-locks'
+    if ($LASTEXITCODE -ne 0 -or -not $common) { throw 'Guard: not inside a git repository' }
+    $dir = Join-Path ([IO.Path]::GetFullPath($common.Trim())) "$($Project.id)-locks"
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     return $dir
 }
@@ -29,7 +31,7 @@ function Invoke-Exclusive {
         [Parameter(Mandatory = $true)][scriptblock]$Action,
         [int]$TimeoutMs = 60000
     )
-    $path = Join-Path (Get-ShushLockDir) "$Name.lock"
+    $path = Join-Path (Get-KitLockDir) "$Name.lock"
     $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
     $attempt = 0
     $stream = $null

@@ -10,7 +10,7 @@
 #   ESCALATE  PR open with needs-review              -> worktrees removed, owner question shown
 #   PENDING_MERGE  PR open, reviewer APPROVE, not merged -> issue not labelled; PR ai-review -> needs-review; merge command shown
 #   BLOCKED   runner said BLOCKED                     -> issue labelled blocked + comment
-#   SETUP     runner said SETUP (or hit full cargo slots) -> NOT labelled (pipeline problem, not the
+#   SETUP     runner said SETUP (or hit full build slots) -> NOT labelled (pipeline problem, not the
 #             issue's), comment + banner name the fix, so the next /issue picks the issue again
 #   FAILED    anything else                           -> issue labelled agent-failed + comment
 # FAILED/BLOCKED worktrees are kept unless their work is fully pushed (then the PR holds it).
@@ -73,7 +73,7 @@ $outcome =
     # the slot-text fallback applies only to a report with no STATUS/VERDICT line: a runner that said
     # FAILED after getting a slot on retry must still be parked, or /issue would loop on it.
     elseif (-not ($pr -and $pr.state -eq 'OPEN') -and ($status -eq 'SETUP' -or
-            (-not $f['STATUS'] -and -not $f['VERDICT'] -and $reportText -match 'cargo target slots (are|were) (all )?leased|all \d+ cargo target slots'))) { 'SETUP' }
+            (-not $f['STATUS'] -and -not $f['VERDICT'] -and $reportText -match '(cargo target|build) slots (are|were) (all )?leased|all \d+ (cargo target|build) slots'))) { 'SETUP' }
     else { 'FAILED' }
 
 # --- park a non-success so the next /issue moves on ---
@@ -110,7 +110,7 @@ foreach ($wt in ($worktrees | Select-Object -Unique)) {
     $pushed = $false
     if ($outcome -ne 'DONE' -and $outcome -ne 'ESCALATE') {
         # A git failure must mean "keep it": empty output from a failed command is not "clean".
-        $dirty = @(& git --no-optional-locks -C $wt status --porcelain 2>$null | Where-Object { $_ -notmatch '^\?\? (src/node_modules|src-tauri/target)' })
+        $dirty = @(& git --no-optional-locks -C $wt status --porcelain 2>$null | Where-Object { -not (Test-IgnoredDirty $_) })
         $statusOk = ($LASTEXITCODE -eq 0)
         $unpushed = @(& git -C $wt log HEAD --not --remotes --oneline 2>$null)
         $logOk = ($LASTEXITCODE -eq 0)

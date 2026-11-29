@@ -83,7 +83,7 @@ try {
     $diff = (& gh pr diff $Pr) -join "`n"
     if (-not $diff) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: empty diff" '' }
 
-    $task = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'hydrogen-review.md')) +
+    $task = (Read-ProjectTemplate 'hydrogen-review.md') +
         "`n`nPULL REQUEST: #$Pr $($p.title)`n`nISSUE:`n$brief`n`nPULL REQUEST DIFF:`n$diff`n"
     [IO.File]::WriteAllText((Join-Path $snap 'REVIEW_TASK.md'), $task, $utf8)
 

@@ -1,4 +1,4 @@
-A GitHub Actions CI run for the pull request below failed. CI_LOG.txt in this directory holds the log of the failed steps (it is not part of the repository). The directory is a copy of the repository at the pull request's head commit (no git history). The project is shush, a Tauri v2 + Svelte 5 password manager for Windows; CI runs cargo fmt, clippy, cargo test and svelte-check on a clean Windows runner. A Claude agent will fix the failure and checks everything you say against the code, so give exact leads and say "unsure" where you are.
+A GitHub Actions CI run for the pull request below failed. CI_LOG.txt in this directory holds the log of the failed steps (it is not part of the repository). The directory is a copy of the repository at the pull request's head commit (no git history). The project is {{description}}; CI runs {{ciSummary}}. A Claude agent will fix the failure and checks everything you say against the code, so give exact leads and say "unsure" where you are.
 
 Rules:
 - Do NOT edit, create or delete any file. Do NOT build, run tests or install anything. Read code and the log only.

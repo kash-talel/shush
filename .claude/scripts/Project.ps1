@@ -1,0 +1,79 @@
+# Loads the project's own settings from <repo>/.claude/project.json. Dot-source it; it sets
+# $Project (the parsed JSON) and fails closed when the file or a required key is missing.
+# Nothing project-specific lives in the kit: every name, path list and command comes from here.
+#
+# Required keys:  id, description (a phrase: "<name>, a <what> where security matters")
+# Optional keys get the defaults below, so a minimal project.json is valid.
+
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+
+function Get-ProjectRoot {
+    $top = (& git -C $PSScriptRoot rev-parse --show-toplevel 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $top) { throw 'Project: not inside a git repository' }
+    return $top.Trim()
+}
+
+function Read-ProjectConfig {
+    $path = Join-Path (Get-ProjectRoot) '.claude\project.json'
+    if (-not (Test-Path -LiteralPath $path)) { throw "Project: $path is missing (see the kit's templates/project.json)" }
+    $cfg = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+    foreach ($k in 'id', 'description') {
+        if (-not $cfg.$k) { throw "Project: project.json has no '$k'" }
+    }
+    if ([string]$cfg.id -notmatch '^[a-z0-9-]+$') { throw "Project: id '$($cfg.id)' must be lowercase letters, digits and dashes" }
+
+    $defaults = [ordered]@{
+        compatNotes = 'data files written by an earlier version'
+        ciSummary   = 'the checks in .github/workflows on a clean runner'
+        models      = [pscustomobject]@{ default = 'claude-sonnet-5.5'; high = 'claude-opus-5.5'; docs = 'gemini-4-hydrogen' }
+        review      = [pscustomobject]@{}
+        agy         = [pscustomobject]@{ blockedPrefixes = @('.claude/', '.agents/', '.github/') }
+        hydrogen    = [pscustomobject]@{ secretPatterns = @() }
+        worktree    = [pscustomobject]@{ ignoreDirty = @() }
+    }
+    foreach ($k in $defaults.Keys) {
+        if (-not ($cfg.PSObject.Properties.Name -contains $k)) { $cfg | Add-Member -NotePropertyName $k -NotePropertyValue $defaults[$k] }
+    }
+    $reviewDefaults = [ordered]@{
+        labels = @('severity:critical', 'severity:high', 'review-required'); titleWords = @('Security', 'Release', 'CI', 'Pipeline')
+        sensitivePrefixes = @('.github/', '.claude/', 'CLAUDE.md'); highRiskLabels = @('severity:critical', 'severity:high')
+        highRiskTitleWords = @('Security', 'Release', 'CI', 'Pipeline')
+        highRiskPrefixes = @('.github/', '.claude/scripts/', '.claude/agents/', '.claude/skills/issue/', '.claude/settings', '.claude/project.json')
+        opusLabels = @(); spotCheckOneIn = 4
+    }
+    foreach ($k in $reviewDefaults.Keys) {
+        if (-not ($cfg.review.PSObject.Properties.Name -contains $k)) { $cfg.review | Add-Member -NotePropertyName $k -NotePropertyValue $reviewDefaults[$k] }
+    }
+    # Junction folders (worktree.shared[].path, worktree.slot.path) never count as unsaved work.
+    $ig = @($cfg.worktree.ignoreDirty) + @($cfg.worktree.shared | ForEach-Object { if ($_) { $_.path } })
+    if ($cfg.worktree.slot) { $ig += $cfg.worktree.slot.path }
+    $ig = @($ig | Where-Object { $_ } | ForEach-Object { ([string]$_).Replace('\', '/').TrimEnd('/') } | Select-Object -Unique)
+    $cfg.worktree | Add-Member -Force -NotePropertyName ignoreDirty -NotePropertyValue $ig
+    return $cfg
+}
+
+$Project = Read-ProjectConfig
+
+# True for a `git status --porcelain` line that is an untracked junction/build folder named in
+# project.json worktree.ignoreDirty (e.g. "src-tauri/target"), which must not make a worktree
+# count as having unsaved work.
+function Test-IgnoredDirty([string]$line) {
+    foreach ($p in @($Project.worktree.ignoreDirty)) {
+        if (-not $p) { continue }
+        $q = ([string]$p).Replace('\', '/').TrimEnd('/')
+        if ($line -match ('^\?\? ' + [regex]::Escape($q) + '(/|$)')) { return $true }
+    }
+    return $false
+}
+
+# A kit prompt file with {{key}} filled from project.json (description, compatNotes, ciSummary).
+# An unknown {{key}} fails closed instead of reaching a model half-filled.
+function Read-ProjectTemplate([string]$Name) {
+    $t = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $Name))
+    return [regex]::Replace($t, '\{\{(\w+)\}\}', {
+        param($m)
+        $v = $Project.($m.Groups[1].Value)
+        if (-not $v) { throw "Project: $Name needs '$($m.Groups[1].Value)' in project.json" }
+        return [string]$v
+    })
+}

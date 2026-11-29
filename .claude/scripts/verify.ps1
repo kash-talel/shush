@@ -1,18 +1,35 @@
-# Local verification for /issue runners: fmt, clippy, tests, svelte-check. Prints one line per
-# step and, for a failing step, only the part of its output needed to fix it.
+# Local verification for /issue runners. Runs the project's checks from project.json
+# (verify.steps) and prints one line per step and, for a failing step, only the part of its
+# output needed to fix it.
 #
 # Usage:  powershell -NoProfile -File .claude/scripts/verify.ps1 [-Full] [-Test <name filter>]
 #         -Full  run everything even when the change is Markdown-only
-#         -Test  run only `cargo test <filter>` (quick re-check of one test)
+#         -Test  run only verify.quickTest with {filter} replaced (quick re-check of one test)
 # Exit:   0 all passed (or docs-only, skipped)   1 a step failed
-# CI re-runs fmt/clippy/check/lib tests on a clean machine before merge-pr.ps1 merges.
+# CI re-runs the checks on a clean machine before merge-pr.ps1 merges.
+#
+# project.json:
+#   "verify": {
+#     "env": ".claude/scripts/issue-env.ps1",        optional, dot-sourced first (PATH, ports, ...)
+#     "steps": [ { "name": "cargo test", "cmd": "cargo test -q", "dir": "", "filter": "rust-test" } ],
+#     "quickTest": { "cmd": "cargo test -q {filter}", "filter": "rust-test" }
+#   }
+# filter: what to print on failure. "head" (first 80 lines), "clippy", "rust-test",
+#         "regex:<pattern>" (matching lines). Anything else, or no match: the last 60 lines.
 
 param([switch]$Full, [string]$Test = '')
 
 $ErrorActionPreference = 'Stop'
-$root = (& git rev-parse --show-toplevel).Trim()
+. (Join-Path $PSScriptRoot 'Project.ps1')
+$root = Get-ProjectRoot
 Set-Location $root
-. (Join-Path $root '.claude\scripts\issue-env.ps1')
+$v = $Project.verify
+if (-not $v -or -not @($v.steps).Count) { Write-Output 'verify: project.json has no verify.steps'; exit 1 }
+if ($v.env) {
+    $envScript = Join-Path $root $v.env
+    if (-not (Test-Path -LiteralPath $envScript)) { Write-Output "verify: verify.env $($v.env) is missing"; exit 1 }
+    . $envScript
+}
 
 function Get-ChangedPaths {
     $a = @(& git diff --name-only origin/main...HEAD 2>$null)
@@ -29,47 +46,52 @@ if (-not $Full -and -not $Test) {
     }
 }
 
+function Select-Excerpt([string]$filter, [string[]]$o) {
+    switch -regex ($filter) {
+        '^head$' { return $o | Select-Object -First 80 }
+        '^clippy$' { return $o | Where-Object { $_ -match '(error|warning)(\[\w+\])?:' } }
+        '^rust-test$' {
+            $first = $o | Where-Object { $_ -match '^failures:' } | Select-Object -First 1
+            $i = if ($first) { [array]::IndexOf($o, $first) } else { -1 }
+            if ($i -ge 0) { return $o[$i..($o.Count - 1)] }
+            return $o | Where-Object { $_ -match '^error|FAILED|panicked' }
+        }
+        '^regex:(.+)$' { $rx = $Matches[1]; return $o | Where-Object { $_ -match $rx } }
+    }
+    return @()
+}
+
 # Runs a command line through cmd so stderr is captured as text (PowerShell 5.1 would wrap it).
-function Invoke-Step([string]$name, [string]$cmd, [scriptblock]$excerpt) {
+function Invoke-Step([string]$name, [string]$cmd, [string]$dir, [string]$filter) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $out = @(& cmd /c "$cmd 2>&1")
-    $code = $LASTEXITCODE
+    Push-Location (Join-Path $root $dir)
+    try { $out = @(& cmd /c "$cmd 2>&1"); $code = $LASTEXITCODE } finally { Pop-Location }
     $secs = [int]$sw.Elapsed.TotalSeconds
     # [Console] writes, not Write-Output: the function's return value must stay a lone bool.
     if ($code -eq 0) { [Console]::WriteLine("ok   $name (${secs}s)"); return $true }
     [Console]::WriteLine("FAIL $name (${secs}s, exit $code)")
-    $lines = @(& $excerpt $out)
+    $lines = @(Select-Excerpt $filter $out)
     if ($lines.Count -eq 0) { $lines = $out | Select-Object -Last 60 }
     $lines | Select-Object -First 150 | ForEach-Object { [Console]::WriteLine("     $_") }
     return $false
 }
 
-# Policy.ps1 self-check (cheap, so it runs on every code run, -Test included; a docs-only run
-# exits above, and a Policy.ps1 change is never docs-only).
-$selfcheck = @(& powershell -NoProfile -File (Join-Path $root '.claude\scripts\policy-selfcheck.ps1'))
+# Policy self-check (cheap, so it runs on every code run, -Test included; a docs-only run
+# exits above, and a Policy or project.json change is never docs-only).
+$selfcheck = @(& powershell -NoProfile -File (Join-Path $PSScriptRoot 'policy-selfcheck.ps1'))
 if ($LASTEXITCODE -ne 0) { $selfcheck | ForEach-Object { [Console]::WriteLine($_) }; Write-Output 'verify: FAILED (policy self-check)'; exit 1 }
 
-$manifest = '--manifest-path src-tauri/Cargo.toml'
-$ok = $true
-
 if ($Test) {
-    $ok = Invoke-Step "cargo test $Test" "cargo test $manifest -q $Test" { param($o) $o | Select-String -Pattern '^(test .* FAILED|failures:|---- |thread |  left|  right|error)' -Context 0, 6 | ForEach-Object { $_.ToString() } }
+    if (-not $v.quickTest -or -not $v.quickTest.cmd) { Write-Output 'verify: -Test needs verify.quickTest in project.json'; exit 1 }
+    if ($Test -notmatch '^[\w:.\-]+$') { Write-Output 'verify: -Test takes a test name filter (letters, digits, _ : . -)'; exit 1 }
+    $ok = Invoke-Step "quick test $Test" ([string]$v.quickTest.cmd).Replace('{filter}', $Test) ([string]$v.quickTest.dir) ([string]$v.quickTest.filter)
     if ($ok) { exit 0 } else { exit 1 }
 }
 
-$ok = (Invoke-Step 'cargo fmt --check' "cargo fmt $manifest --check" { param($o) $o | Select-Object -First 80 }) -and $ok
-$ok = (Invoke-Step 'cargo clippy' "cargo clippy $manifest --all-targets --message-format=short -- -D warnings" {
-        param($o) $o | Where-Object { $_ -match '(error|warning)(\[\w+\])?:' } }) -and $ok
-$ok = (Invoke-Step 'cargo test' "cargo test $manifest -q" {
-        param($o)
-        $i = [array]::IndexOf($o, ($o | Where-Object { $_ -match '^failures:' } | Select-Object -First 1))
-        if ($i -ge 0) { $o[$i..($o.Count - 1)] } else { $o | Where-Object { $_ -match '^error|FAILED|panicked' } }
-    }) -and $ok
-Push-Location (Join-Path $root 'src')
-try {
-    $ok = (Invoke-Step 'npm run check' 'npm run check --silent' {
-            param($o) $o | Where-Object { $_ -match 'Error|error|Warn|FAIL|fail' } }) -and $ok
-} finally { Pop-Location }
+$ok = $true
+foreach ($s in @($v.steps)) {
+    $ok = (Invoke-Step ([string]$s.name) ([string]$s.cmd) ([string]$s.dir) ([string]$s.filter)) -and $ok
+}
 
 if ($ok) { Write-Output 'verify: all passed'; exit 0 }
 Write-Output 'verify: FAILED (fix, then rerun; use -Test <name> to re-check one test)'
