@@ -4547,7 +4547,20 @@ mod tests {
     fn vault_unlock_and_lock_wipes_master_password_from_memory() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hygiene.shush");
-        let canary_pw = b"__CANARY_MP_SECRET_TEST_99887766__";
+        // The canary is built at runtime from a reversed literal, so the real byte string
+        // appears in no source file and no binary section. Other tests read the .rs sources
+        // as text (permissions and network-gate checks); a verbatim literal left those copies
+        // in freed heap, and this process-wide scan then counted them (#239, #223). The test
+        // owns its copy and wipes it on drop. black_box keeps an optimized build from folding
+        // the reversal back into a constant.
+        let canary = zeroize::Zeroizing::new(
+            std::hint::black_box(b"__66778899_TSET_TERCES_PM_YRANAC__")
+                .iter()
+                .rev()
+                .copied()
+                .collect::<Vec<u8>>(),
+        );
+        let canary_pw: &[u8] = &canary;
 
         let options = CreateOptions {
             suite: CipherSuite::Aes256Gcm,
