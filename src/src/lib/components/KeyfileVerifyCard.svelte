@@ -42,7 +42,7 @@
     <p class="text-xs leading-5 text-zinc-400">
       Check that a copy of your keyfile still works. Enter your master password and pick the copy. Nothing is stored or changed.
     </p>
-    <PasswordField id="verify-kf-password" label="Master password of this vault" autocomplete="current-password" placeholder="re-enter to check the copy" bind:value={password} oninput={() => (outcome = null)} />
+    <PasswordField id="verify-kf-password" label="Master password of this vault" autocomplete="current-password" placeholder="re-enter to check the copy" bind:value={password} oninput={() => ((outcome = null), (error = null))} />
     <KeyfileAttach bind:keyfile required acceptDrop={false} onerror={(e) => (error = e)} onchange={() => (outcome = null)} />
     {#if error}
       <p class="flex items-start gap-1.5 text-xs text-danger" role="alert">

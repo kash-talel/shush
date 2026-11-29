@@ -1522,12 +1522,18 @@ async fn verify_keyfile_backup(
     let password = secrets.pop().expect("one secret");
     blocking(move || {
         // Locked check first, so a locked vault never reads the file.
-        app.state::<VaultState>().with(|_| ()).ok_or_else(locked)?;
+        let header = app
+            .state::<VaultState>()
+            .with(|u| u.vault.keyfile_check_header())
+            .ok_or_else(locked)??;
         let digest =
             crypto::keyfile::digest_file(Path::new(&meta.keyfile_path)).map_err(keyfile_error)?;
+        // Argon2id runs outside the vault-state lock (state.rs), so lock,
+        // idle and suspend never wait for it.
+        let master = vault::derive_keyfile_check(&header, password.as_slice(), &digest)?;
         app.state::<VaultState>()
-            .with(|u| Ok(u.vault.verify_keyfile(password.as_slice(), &digest)?))
-            .unwrap_or_else(|| Err(locked()))
+            .with(|u| u.vault.keyfile_check_matches(&header, &master))
+            .ok_or_else(locked)
     })
     .await
 }

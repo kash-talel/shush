@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{
     derive_master_key, kdf, CipherSuite, CryptoError, KdfParams, KeyfileDigest, SecretBytes,
-    VaultKeys,
+    SecretKey, VaultKeys,
 };
 use container::{FileKind, Header, FORMAT_VERSION, HEADER_LEN};
 pub use models::VaultData;
@@ -207,6 +207,22 @@ impl std::fmt::Debug for OpenVault {
             .field("items", &self.data.items.len())
             .finish_non_exhaustive()
     }
+}
+
+/// Runs the unlock derivation for a keyfile-backup check (issue #220) against
+/// a header from [`OpenVault::keyfile_check_header`]. Slow (Argon2id), so call
+/// it outside the vault-state lock; the key is wiped on drop.
+pub fn derive_keyfile_check(
+    header: &Header,
+    password: &[u8],
+    keyfile: &KeyfileDigest,
+) -> Result<SecretKey, VaultError> {
+    Ok(derive_master_key(
+        password,
+        Some(keyfile),
+        &header.salt,
+        &header.kdf,
+    )?)
 }
 
 impl OpenVault {
@@ -508,14 +524,29 @@ impl OpenVault {
         password: &[u8],
         keyfile: &KeyfileDigest,
     ) -> Result<bool, VaultError> {
+        let header = self.keyfile_check_header()?;
+        let master = derive_keyfile_check(&header, password, keyfile)?;
+        Ok(self.keyfile_check_matches(&header, &master))
+    }
+
+    /// The header to derive against for [`Self::verify_keyfile`], so the
+    /// caller can run the slow KDF without holding the vault-state lock.
+    pub fn keyfile_check_header(&self) -> Result<Header, VaultError> {
         if !self.header.keyfile_required {
             return Err(VaultError::KeyfileNotExpected);
         }
-        let master =
-            derive_master_key(password, Some(keyfile), &self.header.salt, &self.header.kdf)?;
-        Ok(VaultKeys::derive(&master)
+        Ok(self.header.clone())
+    }
+
+    /// Whether `master` (derived from `header`) opens this session's slot.
+    /// `false` if the session's header changed since `header` was taken.
+    pub fn keyfile_check_matches(&self, header: &Header, master: &SecretKey) -> bool {
+        if *header != self.header {
+            return false;
+        }
+        VaultKeys::derive(master)
             .canary_key()
-            .ct_eq(self.keys.canary_key()))
+            .ct_eq(self.keys.canary_key())
     }
 
     /// Seals a new, empty decoy vault into the other slot under a duress
