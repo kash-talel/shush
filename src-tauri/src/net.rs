@@ -372,7 +372,8 @@ pub(crate) fn read_download<R: std::io::Read>(
             while left > 0 {
                 let b = p.fill()?;
                 if b.is_empty() {
-                    return Err(err("truncated response"));
+                    // The connection dropped mid-body: a retry may succeed.
+                    return Err(NetError::Io("truncated response".into()));
                 }
                 let n = b.len().min(usize::try_from(left).unwrap_or(usize::MAX));
                 sink(&mut written, &b[..n])?;
@@ -398,9 +399,41 @@ pub(crate) fn read_download<R: std::io::Read>(
         }
     }
     if written != expected_len {
-        return Err(err("truncated response"));
+        // Fewer bytes than signed: the connection dropped early, so a retry may succeed.
+        return Err(NetError::Io("truncated response".into()));
     }
     Ok(Hop::Done)
+}
+
+#[cfg(test)]
+mod retry_class_tests {
+    use super::*;
+
+    fn dl(raw: &[u8]) -> Result<Hop, NetError> {
+        read_download(
+            &mut std::io::Cursor::new(raw.to_vec()),
+            &mut Vec::new(),
+            3,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+            &|| Ok(()),
+        )
+    }
+
+    #[test]
+    fn dropped_connections_stay_retryable_and_refusals_are_final() {
+        let io = |r: Result<Hop, NetError>| matches!(r, Err(NetError::Io(_)));
+        let refused = |r: Result<Hop, NetError>| matches!(r, Err(NetError::Refused(_)));
+        assert!(io(dl(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nab")));
+        assert!(io(dl(b"HTTP/1.1 200 OK\r\n\r\nab")));
+        assert!(io(dl(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab"
+        )));
+        assert!(io(dl(b"HTTP/1.1 503 Busy\r\n\r\n")));
+        assert!(refused(dl(b"HTTP/1.1 404 Not Found\r\n\r\n")));
+        assert!(refused(dl(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd"
+        )));
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

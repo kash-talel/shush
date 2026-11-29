@@ -3831,9 +3831,25 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             if let Ok(dir) = update_dir(app.handle()) {
                 if os::private_dir::remove(&dir).is_err() {
                     // The installer that relaunched us (`/R`) may still be running from here.
+                    let h = app.handle().clone();
                     std::thread::spawn(move || {
+                        let st = h.state::<update::client::UpdateState>();
                         for _ in 0..6 {
                             std::thread::sleep(std::time::Duration::from_secs(10));
+                            // Never race a download or file staging that now owns the folder:
+                            // hold their lock, and stop once something is staged (a new
+                            // download recreates the folder, which removes the leftover too).
+                            let Ok(_one) = st.downloading.try_lock() else {
+                                continue;
+                            };
+                            if st
+                                .staged
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .is_some()
+                            {
+                                break;
+                            }
                             if os::private_dir::remove(&dir).is_ok() {
                                 break;
                             }
