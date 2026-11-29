@@ -51,6 +51,18 @@ Served from GitHub Pages (a published immutable release can't hold a file re-sig
   up to date": a failed cron run is the alert, do not ignore it.
 - Until the `TIMESTAMP_SIGNING_KEY` secret exists, the site still deploys but the feed is skipped.
 
+### Offline update file (`.shushupdate`)
+
+For air-gapped users, Settings -> Updates -> "Install update from file..." installs from a zip of
+exactly five members: `installer.exe`, `release.json`, `release.json.minisig`, `freshness.json`,
+`freshness.json.minisig` (any other name, a missing or repeated member, or a path is refused).
+Build one with `scripts/make-shushupdate.ps1 -Installer <exe> -FeedDir <folder> -Out x.shushupdate`,
+taking the four feed files from the live feed so the freshness is current. The app runs the online
+path's checks without the network (signatures, 14-day freshness, channel, target, rollback rules,
+installer size and sha256 from the signed `release.json`; the bundle has no separate installer
+signature). A bundle older than its freshness window is refused as stale: repack with a newer
+`freshness.json`. Code: `src-tauri/src/update/bundle.rs`.
+
 ## Yank and roll forward
 
 Never edit a published release. To pull a bad version: add it (one per line) to

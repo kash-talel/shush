@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::client::{fetch_verified, to_status, Fetch, GateFetch, UpdateStatus};
-use super::{verify_installer, ReleaseManifest, TrustAnchors, MAX_MANIFEST_BYTES};
+use super::{verify_installer_stream, ReleaseManifest, TrustAnchors, MAX_MANIFEST_BYTES};
 use crate::net::NetError;
 
 /// File (next to `vaults.json`) holding the highest version ever fully verified.
@@ -58,7 +58,7 @@ pub struct Fail {
     pub status: Option<UpdateStatus>,
 }
 
-fn fail(code: &'static str, message: impl Into<String>) -> Fail {
+pub(super) fn fail(code: &'static str, message: impl Into<String>) -> Fail {
     Fail {
         code,
         message: message.into(),
@@ -111,7 +111,9 @@ pub struct Staged {
     path: PathBuf,
     file: File,
     release: ReleaseManifest,
-    sig: String,
+    /// The installer's minisign signature; `None` for an offline bundle (#202), whose installer
+    /// is bound by the signed release.json's size and SHA-256 instead.
+    sig: Option<String>,
 }
 
 impl std::fmt::Debug for Staged {
@@ -124,6 +126,22 @@ impl std::fmt::Debug for Staged {
 }
 
 impl Staged {
+    /// Wraps a verified, sealed installer (used by the offline bundle path).
+    pub(super) fn new(
+        release: ReleaseManifest,
+        path: PathBuf,
+        file: File,
+        sig: Option<String>,
+    ) -> Self {
+        Self {
+            version: release.version.clone(),
+            path,
+            file,
+            release,
+            sig,
+        }
+    }
+
     /// Version of the staged installer.
     pub fn version(&self) -> &str {
         &self.version
@@ -140,7 +158,7 @@ impl Staged {
             .rewind()
             .map_err(|_| invalid_download())
             .and_then(|()| {
-                verify_installer(anchors, &self.release, &self.sig, &self.file)
+                verify_installer_stream(anchors, &self.release, self.sig.as_deref(), &self.file)
                     .map_err(|_| invalid_download())
             })
     }
@@ -340,7 +358,7 @@ pub fn is_disk_full(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(39 | 112))
 }
 
-fn storage_fail(e: &std::io::Error) -> Fail {
+pub(super) fn storage_fail(e: &std::io::Error) -> Fail {
     if is_disk_full(e) {
         fail(
             "UPDATE_DISK_FULL",
@@ -379,7 +397,7 @@ impl Write for Recorder<'_> {
 }
 
 /// Opens a file for writing that nobody else may open meanwhile.
-fn create_exclusive(path: &Path) -> std::io::Result<File> {
+pub(super) fn create_exclusive(path: &Path) -> std::io::Result<File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(windows)]
@@ -392,7 +410,7 @@ fn create_exclusive(path: &Path) -> std::io::Result<File> {
 
 /// Reopens the finished file read-only, letting others read (the installer must) but denying
 /// writers and deleters for as long as the handle lives.
-fn open_sealed(path: &Path) -> std::io::Result<File> {
+pub(super) fn open_sealed(path: &Path) -> std::io::Result<File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(windows)]
@@ -478,7 +496,7 @@ pub fn download(src: &dyn Source, req: &Request<'_>) -> Result<Staged, Fail> {
         path,
         file,
         release,
-        sig,
+        sig: Some(sig),
     };
     if let Err(f) = staged.recheck(req.anchors) {
         staged.discard();

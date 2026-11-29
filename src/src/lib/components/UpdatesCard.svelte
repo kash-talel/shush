@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { Download, LoaderCircle, RefreshCw, TriangleAlert } from "@lucide/svelte";
+  import { FileUp, Download, LoaderCircle, RefreshCw, TriangleAlert } from "@lucide/svelte";
+  import { open } from "@tauri-apps/plugin-dialog";
   import {
     checkForUpdate,
     downloadUpdate,
     installUpdate,
     NETWORK_CHANGED_EVENT,
     setUpdateMode,
+    stageUpdateFile,
     toCmdError,
     updateStatus,
     type CmdError,
@@ -91,6 +93,41 @@
   );
   let fetching = $state(false);
   const downloading = $derived(info?.downloading === true || fetching);
+
+  /** A picked update file is being verified (no network, so not shown as a download). */
+  let checkingFile = $state(false);
+
+  /** Offline update (#202): pick a .shushupdate file; it is verified without any network. */
+  async function installFromFile() {
+    let picked: string | string[] | null;
+    try {
+      picked = await open({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "shush update", extensions: ["shushupdate"] }],
+      });
+    } catch (e) {
+      error = toCmdError(e);
+      return;
+    }
+    const path = Array.isArray(picked) ? picked[0] : picked;
+    if (!path) return;
+    // A different version may be staged next: never leave a prompt open for the old one.
+    confirming = null;
+    checkingFile = true;
+    try {
+      await run(() => stageUpdateFile(path));
+      // A file refused late (its installer did not match) has also dropped any installer staged
+      // before it: show what is staged now, not a stale "Install and restart". The error stays.
+      if (error) {
+        const shown = error;
+        await refresh();
+        error = shown;
+      }
+    } finally {
+      checkingFile = false;
+    }
+  }
 
   async function download(version: string) {
     fetching = true;
@@ -197,6 +234,13 @@
     </div>
   {/if}
 
+  {#if info?.can_self_update}
+    <p class="text-xs leading-5 text-zinc-400">
+      No network? "Install update from file..." checks an update file you got elsewhere against the
+      same signatures and rules, with no connection. Update files stop being valid 14 days after they are made.
+    </p>
+  {/if}
+
   {#if installing}
     <p class="text-xs text-zinc-300" role="status">Installing. shush will close and reopen locked.</p>
   {:else if info?.staged && confirming === info.staged}
@@ -233,7 +277,7 @@
       disabled={!canCheck}
       onclick={() => run(checkForUpdate)}
     >
-      {#if busy && !downloading}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{/if}
+      {#if busy && !downloading && !checkingFile}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{/if}
       Check now
     </button>
     {#if offered && !info?.air_gapped && info?.mode !== "off" && info?.can_self_update}
@@ -248,6 +292,20 @@
           <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> Downloading and verifying
         {:else}
           <Download class="size-3.5" aria-hidden="true" /> Download {version}
+        {/if}
+      </button>
+    {/if}
+    {#if info?.can_self_update}
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded border border-hairline px-3 py-1.5 text-xs text-zinc-200 hover:bg-white/5 disabled:opacity-50"
+        disabled={busy || downloading || installing}
+        onclick={installFromFile}
+      >
+        {#if checkingFile}
+          <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> Checking update file
+        {:else}
+          <FileUp class="size-3.5" aria-hidden="true" /> Install update from file...
         {/if}
       </button>
     {/if}

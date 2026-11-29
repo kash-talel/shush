@@ -77,6 +77,7 @@ const COMMANDS: &[&str] = &[
     "check_for_update",
     "download_update",
     "install_update",
+    "stage_update_file",
     "sync_status",
     "sync_start_pairing",
     "sync_cancel_pairing",

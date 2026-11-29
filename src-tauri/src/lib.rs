@@ -3255,6 +3255,65 @@ async fn download_update(app: tauri::AppHandle, version: String) -> Result<Updat
     Ok(update_info(&app))
 }
 
+/// Blocking body of "Install update from file..." (#202): verifies a `.shushupdate` bundle with
+/// the same rules as the online path and stages its installer for "Install and restart". Makes
+/// no network call, so it works air-gapped and with update checks off: the user chose the file.
+fn do_stage_update_file(a: &tauri::AppHandle, path: &str) -> Result<(), CmdError> {
+    let st = a.state::<update::client::UpdateState>();
+    if !st.kind().can_self_update() {
+        return Err(not_self_updatable(a));
+    }
+    // Shares the download lock: one staging at a time, never beside a download.
+    let _one = st.downloading.try_lock().map_err(|_| {
+        CmdError::new(
+            "UPDATE_BUSY",
+            "An update is already being downloaded or checked.",
+        )
+    })?;
+    let (home, _) = vault_home(a)?;
+    let dir = update_dir(a)?;
+    let now = unix_now();
+    let (staged, status) = update::bundle::stage_with_status(
+        std::path::Path::new(path),
+        &update::bundle::BundleRequest {
+            anchors: &update::client::pinned_anchors(),
+            installed: env!("CARGO_PKG_VERSION"),
+            now_unix: now,
+            dir: &dir,
+            state_dir: &home,
+        },
+        // Only once the file's manifests verified: a wrong or stale file keeps what is staged
+        // (an air-gapped user may have no way to fetch it again). Its folder is recreated next.
+        || {
+            if let Some(old) = st.staged.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                old.discard();
+            }
+        },
+    )
+    .map_err(from_update_fail)?;
+    // Show the bundle's release like a checked one, so its notes (security, a newer vault
+    // format) reach the update prompt even air-gapped, where no online check ever ran.
+    st.record(status, now);
+    *st.staged.lock().unwrap_or_else(|e| e.into_inner()) = Some(staged);
+    Ok(())
+}
+
+/// "Install update from file...": verifies an offline update file the user picked (#202).
+/// Installs nothing; the user still confirms with "Install and restart".
+#[tauri::command]
+async fn stage_update_file(app: tauri::AppHandle, path: String) -> Result<UpdateInfo, CmdError> {
+    let a = app.clone();
+    tauri::async_runtime::spawn_blocking(move || do_stage_update_file(&a, &path))
+        .await
+        .map_err(|_| {
+            CmdError::new(
+                "UPDATE_BUNDLE_INVALID",
+                "The update file check did not finish.",
+            )
+        })??;
+    Ok(update_info(&app))
+}
+
 /// "Install and restart" (#197): re-checks the staged bytes, locks the vault (waiting for any
 /// in-flight save, wiping keys, dropping bridge keys, clearing the clipboard and closing quick
 /// search), then starts the installer in passive update mode and exits. The installer relaunches
@@ -3881,6 +3940,7 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             check_for_update,
             download_update,
             install_update,
+            stage_update_file,
             sync_status,
             sync_start_pairing,
             sync_cancel_pairing,

@@ -21,6 +21,7 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+pub mod bundle;
 pub mod client;
 pub mod install;
 pub mod kind;
@@ -335,16 +336,37 @@ pub fn verify_installer(
     anchors: &TrustAnchors,
     release: &ReleaseManifest,
     sig_text: &str,
+    r: impl std::io::Read,
+) -> Result<(), UpdateError> {
+    verify_installer_stream(anchors, release, Some(sig_text), r)
+}
+
+/// As [`verify_installer`], with the minisign check optional. `None` (an offline bundle, #202,
+/// which carries no installer signature) relies on the signed `release.json` alone, which pins
+/// the installer's size and SHA-256 under the same pinned release key.
+pub fn verify_installer_stream(
+    anchors: &TrustAnchors,
+    release: &ReleaseManifest,
+    sig_text: Option<&str>,
     mut r: impl std::io::Read,
 ) -> Result<(), UpdateError> {
-    let sig = minisign_verify::Signature::decode(sig_text)
-        .map_err(|_| UpdateError::BadSignature("installer"))?;
+    let sig = sig_text
+        .map(|t| {
+            minisign_verify::Signature::decode(t)
+                .map_err(|_| UpdateError::BadSignature("installer"))
+        })
+        .transpose()?;
     // Only a prehashed signature by a pinned release key can produce a stream verifier.
-    let mut verifier = anchors
-        .release
-        .iter()
-        .find_map(|k| k.0.verify_stream(&sig).ok())
-        .ok_or(UpdateError::BadSignature("installer"))?;
+    let mut verifier = match &sig {
+        None => None,
+        Some(sig) => Some(
+            anchors
+                .release
+                .iter()
+                .find_map(|k| k.0.verify_stream(sig).ok())
+                .ok_or(UpdateError::BadSignature("installer"))?,
+        ),
+    };
     let mut sha = Sha256::new();
     let mut len: u64 = 0;
     let mut buf = vec![0u8; 64 * 1024];
@@ -363,15 +385,20 @@ pub fn verify_installer(
             return Err(UpdateError::ArtifactMismatch);
         }
         sha.update(&buf[..n]);
-        verifier.update(&buf[..n]);
+        if let Some(v) = verifier.as_mut() {
+            v.update(&buf[..n]);
+        }
     }
     let digest: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if len != limit || !hex_eq(&digest, &release.artifact.sha256) {
         return Err(UpdateError::ArtifactMismatch);
     }
-    verifier
-        .finalize()
-        .map_err(|_| UpdateError::BadSignature("installer"))
+    match verifier {
+        Some(mut v) => v
+            .finalize()
+            .map_err(|_| UpdateError::BadSignature("installer")),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

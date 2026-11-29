@@ -81,6 +81,7 @@
     "allow-check-for-update",
     "allow-download-update",
     "allow-install-update",
+    "allow-stage-update-file",
     "allow-sync-status",
     "allow-sync-start-pairing",
     "allow-sync-cancel-pairing",

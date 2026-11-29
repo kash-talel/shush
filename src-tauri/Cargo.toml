@@ -131,6 +131,7 @@ snow = "=0.9.6"
 blake2 = "0.10"
 mdns-sd = { version = "=0.21.7", default-features = false, optional = true }
 if-addrs = { version = "0.15", optional = true }
+zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 hex = "0.4"
