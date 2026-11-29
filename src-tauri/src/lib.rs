@@ -3185,6 +3185,12 @@ fn update_dir(app: &tauri::AppHandle) -> Result<PathBuf, CmdError> {
         .map_err(|e| CmdError::new("APP_DATA_UNAVAILABLE", e.to_string()))
 }
 
+/// The second staging folder, beside the first, so a new download can finish before the old one
+/// is dropped (#206).
+fn alt_update_dir(dir: &std::path::Path) -> PathBuf {
+    dir.with_file_name("updates-next")
+}
+
 fn from_update_fail(f: update::install::Fail) -> CmdError {
     CmdError::new(f.code, f.message)
 }
@@ -3213,10 +3219,15 @@ fn do_download(a: &tauri::AppHandle, version: &str) -> Result<(), CmdError> {
         .map_err(|_| CmdError::new("UPDATE_BUSY", "A download is already running."))?;
     let (home, _) = vault_home(a)?;
     let dir = update_dir(a)?;
-    // A previously staged installer is dropped: its folder is recreated for this download.
-    if let Some(old) = st.staged.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        old.discard();
-    }
+    // A staged, verified installer stays until the new one verifies (#206): download into the
+    // other of the two sibling folders when it holds the old one.
+    let dir = {
+        let staged = st.staged.lock().unwrap_or_else(|e| e.into_inner());
+        match staged.as_ref().and_then(|s| s.path().parent()) {
+            Some(p) if p == dir => alt_update_dir(&dir),
+            _ => dir,
+        }
+    };
     let gate = a.state::<net::NetGate>();
     let now = unix_now();
     let r = update::install::download(
@@ -3232,7 +3243,18 @@ fn do_download(a: &tauri::AppHandle, version: &str) -> Result<(), CmdError> {
     );
     match r {
         Ok(staged) => {
-            *st.staged.lock().unwrap_or_else(|e| e.into_inner()) = Some(staged);
+            let old = st
+                .staged
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(staged);
+            if let Some(old) = old {
+                let old_dir = old.path().parent().map(std::path::Path::to_path_buf);
+                old.discard();
+                if let Some(d) = old_dir {
+                    let _ = os::private_dir::remove(&d);
+                }
+            }
             Ok(())
         }
         Err(f) => {
@@ -3829,7 +3851,35 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
                 update::kind::detect_current(&app.package_info().name);
             // Installers left by a killed download or a finished install are never reused.
             if let Ok(dir) = update_dir(app.handle()) {
-                let _ = os::private_dir::remove(&dir);
+                let alt = alt_update_dir(&dir);
+                let clean = move || {
+                    let a = os::private_dir::remove(&dir);
+                    let b = os::private_dir::remove(&alt);
+                    a.is_ok() && b.is_ok()
+                };
+                // The NSIS installer that relaunched shush may still run from the folder, so the
+                // delete can fail (#206): retry later, only while no download is in progress.
+                if !clean() {
+                    let h = app.handle().clone();
+                    std::thread::spawn(move || {
+                        for secs in [5u64, 30, 120] {
+                            std::thread::sleep(std::time::Duration::from_secs(secs));
+                            let st = h.state::<update::client::UpdateState>();
+                            let Ok(_idle) = st.downloading.try_lock() else {
+                                return;
+                            };
+                            if st
+                                .staged
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .is_some()
+                                || clean()
+                            {
+                                return;
+                            }
+                        }
+                    });
+                }
             }
             spawn_update_checker(app.handle().clone());
             spawn_vault_watcher(app.handle().clone());

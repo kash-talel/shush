@@ -422,6 +422,15 @@ pub(super) fn open_sealed(path: &Path) -> std::io::Result<File> {
     o.open(path)
 }
 
+/// Pause before retry number `attempt` (1-based); none under test.
+fn retry_pause(attempt: usize) -> std::time::Duration {
+    if cfg!(test) {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_secs(2 * attempt as u64)
+    }
+}
+
 /// Streams the installer into `path`, retrying network failures. Deletes the file on failure.
 fn fetch_installer(src: &dyn Source, release: &ReleaseManifest, path: &Path) -> Result<(), Fail> {
     let cleanup = |f: Fail| {
@@ -452,12 +461,14 @@ fn fetch_installer(src: &dyn Source, release: &ReleaseManifest, path: &Path) -> 
                      installed.",
                 )));
             }
-            Err(NetError::Io(_)) if attempt < ATTEMPTS => {
-                // Start over: the partial bytes are thrown away.
+            Err(ref e) if e.is_transient() && attempt < ATTEMPTS => {
+                // Start over: the partial bytes are thrown away. A short pause first, so a
+                // brief network blip does not use up every try at once.
                 if let Err(e) = file.set_len(0).and_then(|()| file.rewind()) {
                     drop(file);
                     return Err(cleanup(storage_fail(&e)));
                 }
+                std::thread::sleep(retry_pause(attempt));
             }
             Err(e) => {
                 drop(file);
@@ -476,8 +487,15 @@ fn fetch_installer(src: &dyn Source, release: &ReleaseManifest, path: &Path) -> 
 /// Downloads and verifies the update the user agreed to (see the module docs). On success the
 /// installer is staged and `highest_seen` is raised; on failure nothing is left behind.
 pub fn download(src: &dyn Source, req: &Request<'_>) -> Result<Staged, Fail> {
-    let release = verified_release(src, req)?;
-    let sig = installer_signature(src, &release)?;
+    let mut release = verified_release(src, req)?;
+    let sig = match installer_signature(src, &release) {
+        // A deploy landed between release.json and latest.json: look once more (#206).
+        Err(f) if f.code == "UPDATE_FEED_MISMATCH" => {
+            release = verified_release(src, req)?;
+            installer_signature(src, &release)?
+        }
+        r => r?,
+    };
     // The version is signed and semver-checked, so it is safe in a file name.
     let name = format!("shush_{}_x64-setup.exe", release.version);
     crate::os::private_dir::create_fresh(req.dir).map_err(|e| storage_fail(&e))?;
