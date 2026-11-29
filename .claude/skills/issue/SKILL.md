@@ -1,11 +1,11 @@
 ---
 name: issue
-description: Resolve a single GitHub issue for the shush repository - pick and route it (issue-next.ps1), dispatch it to its runner (Sonnet or Opus issue-worker subagent, or headless AGY CLI) in an isolated git worktree, send sensitive PRs through an Opus pr-reviewer, then check the outcome and print the banner (issue-finish.ps1) and prompt for /clear.
+description: Resolve a single GitHub issue for this repository - pick and route it (issue-next.ps1), dispatch it to its runner (Sonnet or Opus issue-worker subagent, or headless AGY CLI) in an isolated git worktree, send sensitive PRs through an Opus pr-reviewer, then check the outcome and print the banner (issue-finish.ps1) and prompt for /clear.
 model: haiku
 disable-model-invocation: true
 ---
 
-# /issue: route and dispatch one shush issue
+# /issue: route and dispatch one issue
 
 You are the dispatcher. Scripts make every decision; you run them, hand the work to the runner
 they name, and pass results back. You never read code, edit repo files, branch, or run tests.

@@ -5,32 +5,43 @@
 #                        link the build dirs, print the worktree path.
 #   -Link                Link the build dirs into the CURRENT worktree (idempotent).
 #                        Used by the Claude issue-worker inside an Agent-tool worktree.
-#   -OwnNodeModules      Replace the CURRENT worktree's shared node_modules junction with its own
-#                        `npm ci` install. Needed before any change to src/package*.json.
+#   -OwnDeps             Replace the CURRENT worktree's shared dependency junctions with its own
+#                        install (worktree.shared[].ownCmd). Needed before changing a lockfile.
+#                        -OwnNodeModules is the old name and still works.
 #   -Remove -Path <dir>  Stop processes holding files in the worktree, unlink the build dirs,
-#                        release its target slot, remove the worktree and prune. Releases a
+#                        release its build slot, remove the worktree and prune. Releases a
 #                        Claude Code agent lock left by a finished agent (see Unlock-AgentWorktree).
-#   -Status              Show the target-slot pool and which worktree holds each slot.
+#   -Status              Show the build-slot pool and which worktree holds each slot.
 #   -Prune               Remove leftover agent-*/issue-* worktrees whose work is pushed or merged
 #                        (run by issue-next.ps1 before every /issue).
 #
+# project.json:
+#   "worktree": {
+#     "shared": [ { "path": "src/node_modules", "lockfile": "src/package-lock.json",
+#                   "ownCmd": "npm ci --no-audit --no-fund", "ownDir": "src" } ],
+#     "slot":   { "path": "target", "max": 4, "pool": ".claude/build-slots",
+#                 "clearOnLease": ["e2e"], "warmMarker": "debug" },
+#     "ignoreDirty": [ extra untracked paths that never count as unsaved work ]
+#   }
+#
 # Build dirs:
-# - src/node_modules  -> junction to the MAIN checkout's, read-only by convention. Only linked
-#   when the worktree's src/package-lock.json matches main's; otherwise the runner must run
-#   -OwnNodeModules. Never run npm install/ci/update through the junction: it rewrites main's tree.
-# - src-tauri/target  -> junction to a LEASED slot in .claude/cargo-targets/slot-<k>. One worktree
-#   per slot at a time, so two cargo processes never write the same target (shared targets give
-#   "Access is denied (os error 5)" when one run relinks a test exe another is executing). Slots
-#   are reused across issues, so dependencies stay compiled: only the shush crates rebuild.
-#   A slot's lease is live while the worktree it names still exists, so a crashed run's slot is
-#   reclaimed automatically once its worktree is removed; no PID tracking is involved.
+# - shared[]: junction to the MAIN checkout's folder, read-only by convention. Only linked when
+#   the worktree's lockfile matches main's; otherwise the runner must run -OwnDeps. Never install
+#   or update packages through the junction: it rewrites main's tree.
+# - slot: junction to a LEASED slot in <pool>/slot-<k>. One worktree per slot at a time, so two
+#   builds never write the same dir (shared targets give "Access is denied (os error 5)" when one
+#   run relinks a test exe another is executing). Slots are reused across issues, so dependencies
+#   stay compiled. A slot's lease is live while the worktree it names still exists, so a crashed
+#   run's slot is reclaimed automatically once its worktree is removed; no PID tracking is involved.
 #
 # Junctions are always unlinked BEFORE the worktree is deleted: a recursive delete must never
-# follow them into the main checkout or a slot.
+# follow them into the main checkout or a slot. Every configured path must stay inside the
+# worktree (checked below), so a bad project.json cannot point a delete anywhere else.
 
 param(
     [switch]$Create,
     [switch]$Link,
+    [switch]$OwnDeps,
     [switch]$OwnNodeModules,
     [switch]$Remove,
     [switch]$Status,
@@ -40,14 +51,41 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'Guard.ps1')
+. (Join-Path $PSScriptRoot 'Guard.ps1')   # also loads Project.ps1 ($Project, Test-IgnoredDirty)
+if ($OwnNodeModules) { $OwnDeps = $true }
 
-$MaxSlots = 4   # each warm debug slot is several GB; raise only if more runners truly run at once
-$Junctions = @('src\node_modules', 'src-tauri\target')
+# A relative path inside the repo, with backslashes; throws on anything that could escape it.
+function ConvertTo-RepoRel([string]$p, [string]$what) {
+    $q = ([string]$p).Replace('/', '\').Trim('\')
+    if (-not $q -or $q -match '(^|\\)\.\.(\\|$)' -or $q -match ':' -or $q.StartsWith('\')) {
+        throw "project.json worktree.${what}: '$p' must be a relative path inside the repository"
+    }
+    return $q
+}
+
+$wtCfg = $Project.worktree
+$Shared = @(foreach ($s in @($wtCfg.shared)) {
+        if (-not $s -or -not $s.path) { continue }
+        [pscustomobject]@{
+            Path = ConvertTo-RepoRel $s.path 'shared.path'
+            Lockfile = if ($s.lockfile) { ConvertTo-RepoRel $s.lockfile 'shared.lockfile' } else { '' }
+            OwnCmd = [string]$s.ownCmd
+            OwnDir = if ($s.ownDir) { ConvertTo-RepoRel $s.ownDir 'shared.ownDir' } else { '' }
+        }
+    })
+$SlotPath = ''; $MaxSlots = 0; $PoolRel = '.claude\build-slots'; $ClearOnLease = @(); $WarmMarker = ''
+if ($wtCfg.slot -and $wtCfg.slot.path) {
+    $SlotPath = ConvertTo-RepoRel $wtCfg.slot.path 'slot.path'
+    $MaxSlots = if ($wtCfg.slot.max) { [Math]::Max(1, [int]$wtCfg.slot.max) } else { 4 }   # each warm slot can be several GB
+    if ($wtCfg.slot.pool) { $PoolRel = ConvertTo-RepoRel $wtCfg.slot.pool 'slot.pool' }
+    $ClearOnLease = @(foreach ($c in @($wtCfg.slot.clearOnLease)) { if ($c) { ConvertTo-RepoRel $c 'slot.clearOnLease' } })
+    $WarmMarker = [string]$wtCfg.slot.warmMarker
+}
+$Junctions = @($Shared | ForEach-Object Path) + @($SlotPath | Where-Object { $_ })
 
 function Get-MainRoot {
     $common = (& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()
-    if ($LASTEXITCODE -ne 0) { throw 'not inside the shush git repository' }
+    if ($LASTEXITCODE -ne 0) { throw 'not inside a git repository' }
     return (Split-Path ([IO.Path]::GetFullPath($common)) -Parent)
 }
 
@@ -64,7 +102,7 @@ function Remove-Link([string]$p) {
 }
 
 function Get-PoolDir([string]$main) {
-    $pool = Join-Path $main '.claude\cargo-targets'
+    $pool = Join-Path $main $PoolRel
     if (-not (Test-Path -LiteralPath $pool)) {
         New-Item -ItemType Directory -Force -Path $pool | Out-Null
         [IO.File]::WriteAllText((Join-Path $pool '.gitignore'), "*`n")   # self-ignoring
@@ -91,7 +129,7 @@ function Get-SlotLease([string]$main, [string]$wt) {
             if ($stale -and $null -eq $free) { $free = $k }
         }
         if ($null -eq $free) {
-            throw "all $MaxSlots cargo target slots are leased (see -Status); finish or -Remove a worktree first"
+            throw "all $MaxSlots build slots are leased (see -Status); finish or -Remove a worktree first"
         }
         [IO.File]::WriteAllText((Join-Path $pool "slot-$free.lease"), $wt)
         $dir = Join-Path $pool "slot-$free"
@@ -101,6 +139,7 @@ function Get-SlotLease([string]$main, [string]$wt) {
 }
 
 function Clear-SlotLease([string]$main, [string]$wt) {
+    if (-not $SlotPath) { return }
     $pool = Get-PoolDir $main
     Invoke-Exclusive -Name 'target-slots' -Action {
         for ($k = 0; $k -lt $MaxSlots; $k++) {
@@ -118,36 +157,44 @@ function Get-FileHashOrNull([string]$p) {
 function Add-Links([string]$wt, [string]$main) {
     if ($wt -ieq $main) { return }   # never link the main checkout into itself
 
-    # node_modules: share main's only if the lockfiles match.
-    $nmDst = Join-Path $wt 'src\node_modules'
-    $nmSrc = Join-Path $main 'src\node_modules'
-    if (-not (Test-Path -LiteralPath $nmDst) -and (Test-Path -LiteralPath $nmSrc)) {
-        $same = (Get-FileHashOrNull (Join-Path $wt 'src\package-lock.json')) -eq (Get-FileHashOrNull (Join-Path $main 'src\package-lock.json'))
+    # shared: main's folder, only if the lockfiles match.
+    foreach ($s in $Shared) {
+        $dst = Join-Path $wt $s.Path
+        $src = Join-Path $main $s.Path
+        if ((Test-Path -LiteralPath $dst) -or -not (Test-Path -LiteralPath $src)) { continue }
+        $same = (-not $s.Lockfile) -or ((Get-FileHashOrNull (Join-Path $wt $s.Lockfile)) -eq (Get-FileHashOrNull (Join-Path $main $s.Lockfile)))
         if ($same) {
-            New-Item -ItemType Junction -Path $nmDst -Target $nmSrc | Out-Null
+            $parent = Split-Path $dst -Parent
+            if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+            New-Item -ItemType Junction -Path $dst -Target $src | Out-Null
         } else {
-            [Console]::Error.WriteLine('note: src/package-lock.json differs from main; run -OwnNodeModules for a private npm ci')
+            [Console]::Error.WriteLine("note: $($s.Lockfile) differs from main; run -OwnDeps for a private install")
         }
     }
 
-    # target: always a leased slot. A pre-existing real dir (made by a build before linking) is
+    # slot: always a leased slot. A pre-existing real dir (made by a build before linking) is
     # left alone; it is private to this worktree and just builds cold.
-    $tDst = Join-Path $wt 'src-tauri\target'
+    if (-not $SlotPath) { return }
+    $tDst = Join-Path $wt $SlotPath
     if (-not (Test-Path -LiteralPath $tDst)) {
         $slot = Get-SlotLease $main $wt
-        # Fresh lease: the slot's scratch vault (issue-env.ps1) belongs to the previous issue.
-        $e2e = Join-Path $slot 'e2e'
-        if (Test-Path -LiteralPath $e2e) { Remove-Item -LiteralPath $e2e -Recurse -Force -ErrorAction SilentlyContinue }
+        # Fresh lease: scratch data the previous issue left in the slot is not ours.
+        foreach ($c in $ClearOnLease) {
+            $x = Join-Path $slot $c
+            if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        $parent = Split-Path $tDst -Parent
+        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
         New-Item -ItemType Junction -Path $tDst -Target $slot | Out-Null
-        [Console]::Error.WriteLine("target: $(Split-Path $slot -Leaf)")
+        [Console]::Error.WriteLine("build slot: $(Split-Path $slot -Leaf)")
     } elseif (Test-Link $tDst) {
         $null = Get-SlotLease $main $wt   # refresh/confirm the lease (idempotent)
     }
 }
 
-# Kill processes that keep files in the worktree open: the debug app and WebView2 children
-# started from it, dev servers, cargo/rustc. Matched by executable path or command line
-# containing the worktree path (or its slot), so nothing outside this run is touched.
+# Kill processes that keep files in the worktree open: app builds started from it, dev servers,
+# compilers. Matched by executable path or command line containing the worktree path (or its
+# slot), so nothing outside this run is touched.
 function Stop-WorktreeProcesses([string]$wt, [string]$slot) {
     $needles = @("$wt\")   # trailing \ so issue-4 never matches issue-42
     if ($slot) { $needles += "$slot\" }
@@ -190,17 +237,20 @@ if ($Link) {
     exit 0
 }
 
-if ($OwnNodeModules) {
+if ($OwnDeps) {
     $wt = Get-Full ((& git rev-parse --show-toplevel).Trim())
-    if ($wt -ieq $main) { throw '-OwnNodeModules is for /issue worktrees, not the main checkout' }
-    $nm = Join-Path $wt 'src\node_modules'
-    Remove-Link $nm
-    Push-Location (Join-Path $wt 'src')
-    try {
-        & npm ci --no-audit --no-fund
-        if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
-    } finally { Pop-Location }
-    Write-Output "private node_modules installed in $wt"
+    if ($wt -ieq $main) { throw '-OwnDeps is for /issue worktrees, not the main checkout' }
+    if (-not $Shared.Count) { Write-Output 'no shared dependency folders configured'; exit 0 }
+    foreach ($s in $Shared) {
+        Remove-Link (Join-Path $wt $s.Path)
+        if (-not $s.OwnCmd) { [Console]::Error.WriteLine("note: no ownCmd for $($s.Path); unlinked only"); continue }
+        Push-Location (Join-Path $wt $s.OwnDir)
+        try {
+            & cmd /c $s.OwnCmd
+            if ($LASTEXITCODE -ne 0) { throw "$($s.OwnCmd) failed" }
+        } finally { Pop-Location }
+        Write-Output "private $($s.Path) installed in $wt"
+    }
     exit 0
 }
 
@@ -250,9 +300,11 @@ function Remove-Worktree([string]$wt, [bool]$StaleLockOnly = $false) {
     if ($wt -ieq $main) { throw 'refusing to remove the main checkout' }
     if (Test-Path -LiteralPath $wt) {
         if (-not (Unlock-AgentWorktree $wt $StaleLockOnly)) { throw "worktree is locked ($(Get-WorktreeLock $wt)): $wt" }
-        $tLink = Join-Path $wt 'src-tauri\target'
         $slot = $null
-        if (Test-Link $tLink) { $slot = Get-Full ((Get-Item -LiteralPath $tLink -Force).Target | Select-Object -First 1) }
+        if ($SlotPath) {
+            $tLink = Join-Path $wt $SlotPath
+            if (Test-Link $tLink) { $slot = Get-Full ((Get-Item -LiteralPath $tLink -Force).Target | Select-Object -First 1) }
+        }
         Stop-WorktreeProcesses $wt $slot
         foreach ($rel in $Junctions) { Remove-Link (Join-Path $wt $rel) }
         $removed = $false
@@ -289,7 +341,7 @@ if ($Prune) {
         $gitDir = (& git -C $wt rev-parse --absolute-git-dir 2>$null)
         $stamp = @('logs\HEAD', 'HEAD') | ForEach-Object { Join-Path "$gitDir".Trim() $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
         if ($stamp -and ((Get-Date) - (Get-Item -LiteralPath $stamp).LastWriteTime).TotalHours -lt 2) { $kept++; continue }
-        $dirty = @(& git --no-optional-locks -C $wt status --porcelain --untracked-files=normal 2>$null | Where-Object { $_ -notmatch '^\?\? (src/node_modules|src-tauri/target)' })
+        $dirty = @(& git --no-optional-locks -C $wt status --porcelain --untracked-files=normal 2>$null | Where-Object { -not (Test-IgnoredDirty $_) })
         if ($dirty.Count -gt 0) { $kept++; continue }
         $unpushed = @(& git -C $wt log HEAD --not --remotes --oneline 2>$null)
         $safe = $unpushed.Count -eq 0
@@ -298,7 +350,7 @@ if ($Prune) {
             # Filter in PowerShell, not --jq: Windows PowerShell 5.1 strips the inner double quotes
             # of a native argument, so a jq string literal reached gh as `select(.state != OPEN)` and
             # failed ("function not defined: OPEN/0"). Under 'Stop' that aborted the whole prune, and
-            # every worktree after this one kept its cargo slot. A gh failure here means "keep it".
+            # every worktree after this one kept its build slot. A gh failure here means "keep it".
             # 'Continue' locally: a gh stderr notice must not throw when gh exits 0 with valid JSON.
             $closed = 0
             $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -317,14 +369,15 @@ if ($Prune) {
 }
 
 if ($Status) {
+    if (-not $SlotPath) { exit 0 }   # no build slots configured: nothing to show (issue-next reads an empty list as "no warning")
     $pool = Get-PoolDir $main
     for ($k = 0; $k -lt $MaxSlots; $k++) {
         $holder = Read-Lease (Join-Path $pool "slot-$k.lease")
-        $built = Test-Path -LiteralPath (Join-Path $pool "slot-$k\debug")
+        $built = $WarmMarker -and (Test-Path -LiteralPath (Join-Path $pool "slot-$k\$WarmMarker"))
         $state = if (-not $holder) { 'free' } elseif (Test-Path -LiteralPath $holder) { "leased by $holder" } else { "stale (was $holder)" }
         Write-Output ("slot-{0}: {1}{2}" -f $k, $state, $(if ($built) { ', warm' } else { '' }))
     }
     exit 0
 }
 
-throw 'use -Create -Number N, -Link, -OwnNodeModules, -Remove -Path DIR, or -Status'
+throw 'use -Create -Number N, -Link, -OwnDeps, -Remove -Path DIR, -Prune or -Status'

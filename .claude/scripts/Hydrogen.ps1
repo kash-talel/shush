@@ -26,8 +26,10 @@
 #                                                 -> @{ Response = <text or $null>; Error = <why> }
 #   Protect-HydrogenAnswer -Work -Text            -> @{ Text = <cleaned or $null>; Error = <why> }
 
+. (Join-Path $PSScriptRoot 'Project.ps1')
+
 function Remove-StaleHydrogenWork {
-    Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'shush-hydrogen-*' -ErrorAction SilentlyContinue |
+    Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter "$($Project.id)-hydrogen-*" -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-2) } |
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -37,7 +39,7 @@ function New-HydrogenSnapshot([string]$Tag, [string]$Oid) {
     $repo = (& git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
     & git -C $repo cat-file -e "$Oid^{commit}" 2>$null
     if ($LASTEXITCODE -ne 0) { throw "commit $Oid is not available locally" }
-    $work = Join-Path ([IO.Path]::GetTempPath()) "shush-hydrogen-$Tag-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+    $work = Join-Path ([IO.Path]::GetTempPath()) "$($Project.id)-hydrogen-$Tag-$([guid]::NewGuid().ToString('N').Substring(0,8))"
     $snap = Join-Path $work 'repo'
     New-Item -ItemType Directory -Force -Path $snap | Out-Null
     $tar = Join-Path $work 'head.tar'
@@ -89,12 +91,15 @@ function Protect-HydrogenAnswer([string]$Work, [string]$Text) {
     # Never pass on secret-like text (#280): a review answer goes on a public PR.
     # Case-sensitive key prefixes: minisign secret keys start RWRTY0Iy (public keys, which PRs pin,
     # do not); a Tauri signing key is the base64 of an "untrusted comment: rsign/minisign encrypted
-    # secret key" file. com.shush.vault alone is the app's public identifier, not a secret: the real
-    # vault path is caught by the %APPDATA% check below.
-    $secretRx = 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|-----BEGIN [A-Z ]*PRIVATE KEY|RWRTY0Iy[A-Za-z0-9+/=]{20,}|dW50cnVzdGVkIGNvbW1lbnQ6I(?:HJzaWdu|G1pbmlzaWduIGVuY3J5cHRlZ)|(?i:untrusted comment:[^\n]*secret key)|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{20,}|(?i:[\\/]\.ssh[\\/]|[\\/]\.gemini[\\/]|(?<![\w.-])(?:[a-z]:|[\\/][a-z])?[\\/]+users[\\/]+[^\s\\/]+[\\/])'
+    # secret key" file. Local data folders are caught by the %APPDATA% check below. A project adds
+    # its own patterns in project.json (hydrogen.secretPatterns, case-sensitive .NET regexes).
+    $secretRx ='gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|-----BEGIN [A-Z ]*PRIVATE KEY|RWRTY0Iy[A-Za-z0-9+/=]{20,}|dW50cnVzdGVkIGNvbW1lbnQ6I(?:HJzaWdu|G1pbmlzaWduIGVuY3J5cHRlZ)|(?i:untrusted comment:[^\n]*secret key)|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{20,}|(?i:[\\/]\.ssh[\\/]|[\\/]\.gemini[\\/]|(?<![\w.-])(?:[a-z]:|[\\/][a-z])?[\\/]+users[\\/]+[^\s\\/]+[\\/])'
     foreach ($localPath in @($env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA)) {
         if ($localPath -and $resp.IndexOf($localPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return @{ Text = $null; Error = 'answer held back (it names a local path)' } }
     }
     if ($resp -cmatch $secretRx) { return @{ Text = $null; Error = 'answer held back (secret-like text)' } }
+    foreach ($rx in @($Project.hydrogen.secretPatterns)) {
+        if ($rx -and $resp -cmatch $rx) { return @{ Text = $null; Error = 'answer held back (project secret pattern)' } }
+    }
     return @{ Text = $resp; Error = '' }
 }

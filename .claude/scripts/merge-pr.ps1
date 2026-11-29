@@ -6,7 +6,7 @@
 #     labels the PR ai-review and exits 4 instead of merging. If Hydrogen is unavailable the merge
 #     goes ahead as before (the output says so).
 #  2. Waits for the REQUIRED CI checks on GitHub (clean machine, not the agent's warm build).
-#     A failed "Windows · Rust + Svelte" run is re-run once (flaky tests); a second failure is final.
+#     A failed run of the check named by project.json ciRetryJob is re-run once (flaky tests); a second failure is final.
 #  3. Squash-merges without --admin, so the branch ruleset is honoured.
 #
 # Usage:  powershell -NoProfile -File .claude/scripts/merge-pr.ps1 -Pr <number> [-Reviewed]
@@ -51,7 +51,7 @@ if ($p.mergeable -eq 'CONFLICTING') { Write-Output "CONFLICT #${Pr}: conflicts w
 # --- first pass by a second model family, in parallel with CI (routine PRs only) ---
 $fp = $null
 if (-not $Reviewed) {
-    $fpOut = [IO.Path]::Combine([IO.Path]::GetTempPath(), "shush-firstpass-$Pr-$([guid]::NewGuid().ToString('N').Substring(0,8)).txt")
+    $fpOut = [IO.Path]::Combine([IO.Path]::GetTempPath(), "$($Project.id)-firstpass-$Pr-$([guid]::NewGuid().ToString('N').Substring(0,8)).txt")
     $fpArgs = "-NoProfile -File `"$(Join-Path $PSScriptRoot 'hydrogen-review.ps1')`" -Pr $Pr"
     $fp = Start-Process -FilePath 'powershell.exe' -ArgumentList $fpArgs -RedirectStandardOutput $fpOut `
         -RedirectStandardError "$fpOut.err" -NoNewWindow -PassThru
@@ -77,8 +77,10 @@ while ($true) {
 
     if ($checks.Count -gt 0 -and $pending.Count -eq 0) {
         if ($failed.Count -eq 0) { break }
-        # -like, not the literal name: this file has no BOM, so PowerShell 5.1 misreads a non-ASCII '·'.
-        $ci = $failed | Where-Object { $_.name -like 'Windows*Rust*Svelte' } | Select-Object -First 1
+        # project.json ciRetryJob: a -like pattern for the one check that may be re-run once (flaky
+        # tests). Use * for non-ASCII characters: this file has no BOM, so PowerShell 5.1 misreads them.
+        $retryJob = [string]$Project.ciRetryJob
+        $ci = if ($retryJob) { $failed | Where-Object { $_.name -like $retryJob } | Select-Object -First 1 }
         if (-not $rerun -and $ci -and ($failed.Count -eq 1) -and ([string]$ci.link -match '/runs/(\d+)')) {
             & gh run rerun $Matches[1] --failed 2>$null | Out-Null
             $rerun = $true

@@ -1,0 +1,275 @@
+{
+    "id":  "shush",
+    "description":  "shush, a Tauri v2 + Svelte 5 password manager for Windows where security matters",
+    "compatNotes":  "vaults",
+    "ciSummary":  "cargo fmt, clippy, cargo test and svelte-check on a clean Windows runner",
+    "ciRetryJob":  "Windows*Rust*Svelte",
+    "models":  {
+                   "default":  "claude-sonnet-5.5",
+                   "high":  "claude-opus-5.5",
+                   "docs":  "gemini-4-hydrogen"
+               },
+    "review":  {
+                   "labels":  [
+                                  "crypto",
+                                  "sync",
+                                  "file-format",
+                                  "memory-hygiene",
+                                  "browser-integration",
+                                  "severity:critical",
+                                  "severity:high",
+                                  "review-required"
+                              ],
+                   "titleWords":  [
+                                      "Crypto",
+                                      "Sync",
+                                      "File format",
+                                      "Memory hygiene",
+                                      "Keyfile",
+                                      "Duress",
+                                      "Distribution",
+                                      "Release",
+                                      "Update",
+                                      "Updates",
+                                      "Updater",
+                                      "Signing",
+                                      "CI",
+                                      "Pipeline",
+                                      "Security",
+                                      "Network",
+                                      "Browser"
+                                  ],
+                   "opusLabels":  [
+                                      "crypto",
+                                      "sync"
+                                  ],
+                   "sensitivePrefixes":  [
+                                             "src-tauri/src/crypto/",
+                                             "src-tauri/src/vault/",
+                                             "src-tauri/src/update/",
+                                             "src-tauri/src/bridge/",
+                                             "src-tauri/src/sync/",
+                                             "src-tauri/src/bin/",
+                                             "src-tauri/src/os/memory",
+                                             "src-tauri/src/os/clipboard",
+                                             "src-tauri/src/os/pipe",
+                                             "src-tauri/src/os/native_host",
+                                             "src-tauri/src/os/session",
+                                             "src-tauri/src/os/private_dir",
+                                             "src-tauri/src/os/win_hello",
+                                             "src-tauri/src/totp/",
+                                             "src-tauri/src/os/ancestry",
+                                             "src-tauri/src/os/replace",
+                                             "src-tauri/src/os/recycle",
+                                             "src-tauri/src/net",
+                                             "src-tauri/Cargo.toml",
+                                             "src-tauri/Cargo.lock",
+                                             "src-tauri/tauri.conf.json",
+                                             "src-tauri/build.rs",
+                                             "src-tauri/capabilities/",
+                                             "src-tauri/permissions/",
+                                             "src-tauri/windows/",
+                                             "src-tauri/windows-app-manifest",
+                                             "src/package.json",
+                                             "src/package-lock.json",
+                                             "extension/",
+                                             ".github/",
+                                             ".claude/",
+                                             ".agents/",
+                                             ".cargo/",
+                                             "scripts/",
+                                             "docs/spec/",
+                                             "docs/FORMAT.md",
+                                             "docs/testing/",
+                                             "SECURITY.md",
+                                             "CLAUDE.md",
+                                             "GEMINI.md",
+                                             "AGENTS.md",
+                                             "release-please-config.json",
+                                             ".release-please-manifest.json"
+                                         ],
+                   "highRiskLabels":  [
+                                          "severity:critical",
+                                          "severity:high",
+                                          "crypto",
+                                          "file-format",
+                                          "sync",
+                                          "memory-hygiene",
+                                          "browser-integration"
+                                      ],
+                   "highRiskTitleWords":  [
+                                              "Crypto",
+                                              "File format",
+                                              "Memory hygiene",
+                                              "Keyfile",
+                                              "Duress",
+                                              "Sync",
+                                              "Security",
+                                              "Signing",
+                                              "Updater",
+                                              "Update",
+                                              "Updates",
+                                              "Release",
+                                              "Distribution",
+                                              "Browser",
+                                              "Network",
+                                              "CI",
+                                              "Pipeline"
+                                          ],
+                   "highRiskPrefixes":  [
+                                            "src-tauri/src/crypto/",
+                                            "src-tauri/src/vault/",
+                                            "src-tauri/src/update/",
+                                            "src-tauri/src/sync/",
+                                            "src-tauri/src/os/memory",
+                                            "src-tauri/src/bridge/",
+                                            "src-tauri/src/os/clipboard",
+                                            "src-tauri/src/os/pipe",
+                                            "src-tauri/src/os/native_host",
+                                            "src-tauri/src/os/session",
+                                            "src-tauri/src/os/private_dir",
+                                            "src-tauri/src/os/win_hello",
+                                            "src-tauri/src/totp/",
+                                            "src-tauri/src/net",
+                                            "src-tauri/src/bin/",
+                                            "src-tauri/capabilities/",
+                                            "src-tauri/permissions/",
+                                            "extension/",
+                                            "docs/FORMAT.md",
+                                            ".github/",
+                                            ".claude/scripts/",
+                                            ".claude/agents/",
+                                            ".claude/skills/issue/",
+                                            ".claude/settings"
+                                        ],
+                   "spotCheckOneIn":  4
+               },
+    "hydrogen":  {
+                     "secretPatterns":  [
+
+                                        ]
+                 },
+    "agy":  {
+                "blockedPrefixes":  [
+                                        ".cargo/"
+                                    ],
+                "blockedFiles":  [
+
+                                 ]
+            },
+    "worktree":  {
+                     "shared":  [
+                                    {
+                                        "path":  "src/node_modules",
+                                        "lockfile":  "src/package-lock.json",
+                                        "ownCmd":  "npm ci --no-audit --no-fund",
+                                        "ownDir":  "src"
+                                    }
+                                ],
+                     "slot":  {
+                                  "path":  "src-tauri/target",
+                                  "max":  4,
+                                  "pool":  ".claude/cargo-targets",
+                                  "clearOnLease":  [
+                                                       "e2e"
+                                                   ],
+                                  "warmMarker":  "debug"
+                              },
+                     "ignoreDirty":  [
+
+                                     ]
+                 },
+    "selfcheck":  {
+                      "mustBeSensitive":  [
+                                              "src-tauri/src/crypto/kdf.rs",
+                                              "src-tauri/src/vault/container.rs",
+                                              "src-tauri/src/update/client.rs",
+                                              "src-tauri/src/bridge/mod.rs",
+                                              "src-tauri/src/sync/mod.rs",
+                                              "src-tauri/src/bin/shush-host.rs",
+                                              "src-tauri/src/os/memory.rs",
+                                              "src-tauri/src/os/clipboard.rs",
+                                              "src-tauri/src/os/pipe.rs",
+                                              "src-tauri/src/os/native_host.rs",
+                                              "src-tauri/src/os/session.rs",
+                                              "src-tauri/src/os/private_dir.rs",
+                                              "src-tauri/src/os/win_hello.rs",
+                                              "src-tauri/src/totp/mod.rs",
+                                              "src-tauri/src/os/ancestry.rs",
+                                              "src-tauri/src/os/replace.rs",
+                                              "src-tauri/src/os/recycle.rs",
+                                              "src-tauri/src/net.rs",
+                                              "src-tauri/Cargo.toml",
+                                              "src-tauri/Cargo.lock",
+                                              "src-tauri/tauri.conf.json",
+                                              "src-tauri/build.rs",
+                                              "src-tauri/capabilities/default.json",
+                                              "src-tauri/permissions/x.toml",
+                                              "src-tauri/windows/hooks.nsh",
+                                              "src-tauri/windows-app-manifest.xml",
+                                              "src/package.json",
+                                              "src/package-lock.json",
+                                              "extension/manifest.json",
+                                              ".github/workflows/ci.yml",
+                                              ".claude/scripts/Policy.ps1",
+                                              ".agents/skills/issue/SKILL.md",
+                                              ".cargo/config.toml",
+                                              "scripts/release.ps1",
+                                              "docs/spec/crypto.md",
+                                              "docs/FORMAT.md",
+                                              "docs/testing/README.md",
+                                              "SECURITY.md",
+                                              "CLAUDE.md",
+                                              "GEMINI.md",
+                                              "AGENTS.md",
+                                              "release-please-config.json",
+                                              ".release-please-manifest.json"
+                                          ],
+                      "mustBeRoutine":  [
+                                            "src/lib/App.svelte",
+                                            "README.md",
+                                            "src-tauri/src/lib.rs"
+                                        ],
+                      "coverage":  [
+                                       {
+                                           "dir":  "src-tauri/src/os",
+                                           "filter":  "*.rs",
+                                           "routine":  [
+                                                           "mod.rs",
+                                                           "browsers.rs",
+                                                           "win_context.rs"
+                                                       ]
+                                       }
+                                   ]
+                  },
+    "verify":  {
+                   "env":  ".claude/scripts/issue-env.ps1",
+                   "steps":  [
+                                 {
+                                     "name":  "cargo fmt --check",
+                                     "cmd":  "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
+                                     "filter":  "head"
+                                 },
+                                 {
+                                     "name":  "cargo clippy",
+                                     "cmd":  "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --message-format=short -- -D warnings",
+                                     "filter":  "clippy"
+                                 },
+                                 {
+                                     "name":  "cargo test",
+                                     "cmd":  "cargo test --manifest-path src-tauri/Cargo.toml -q",
+                                     "filter":  "rust-test"
+                                 },
+                                 {
+                                     "name":  "npm run check",
+                                     "cmd":  "npm run check --silent",
+                                     "dir":  "src",
+                                     "filter":  "regex:Error|error|Warn|FAIL|fail"
+                                 }
+                             ],
+                   "quickTest":  {
+                                     "cmd":  "cargo test --manifest-path src-tauri/Cargo.toml -q {filter}",
+                                     "filter":  "regex:^(test .* FAILED|failures:|---- |thread |  left|  right|error)"
+                                 }
+               }
+}

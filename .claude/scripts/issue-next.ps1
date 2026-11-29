@@ -13,7 +13,7 @@
 # Selection without -Number: first any ai-review PR (whose issue is not agent-failed), then open
 # issues written by the repo owner, minus parked ones (blocked, agent-failed, a needs-review
 # PR), sorted severity:critical > high > medium > low > none, then lowest number.
-# Also prunes leftover worktrees first, so cargo target slots do not leak.
+# Also prunes leftover worktrees first, so build slots do not leak.
 
 param([int]$Number = 0)
 
@@ -24,11 +24,11 @@ $ErrorActionPreference = 'Stop'
 # stops, and Windows PowerShell 5.1 turns native stderr into a terminating error under 'Stop'.
 $ErrorActionPreference = 'Continue'
 & powershell -NoProfile -File (Join-Path $PSScriptRoot 'issue-worktree.ps1') -Prune 2>$null | Out-Null
-# Warn up front when prune could not free a cargo slot: a build-needing run would end in SETUP.
+# Warn up front when prune could not free a build slot: a build-needing run would end in SETUP.
 $slotNote = ''
 $slots = @(& powershell -NoProfile -File (Join-Path $PSScriptRoot 'issue-worktree.ps1') -Status 2>$null)
 if ($slots.Count -and -not ($slots | Where-Object { $_ -match ': (free|stale)' })) {
-    $slotNote = "WARNING: all $($slots.Count) cargo build slots are leased; a run that builds will stop with SETUP. Free one first (issue-worktree.ps1 -Status / -Remove)"
+    $slotNote = "WARNING: all $($slots.Count) build slots are leased; a run that builds will stop with SETUP. Free one first (issue-worktree.ps1 -Status / -Remove)"
 }
 $ErrorActionPreference = 'Stop'
 

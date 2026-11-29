@@ -132,7 +132,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $work 'repo\CI_LOG.txt'), $log, $utf8)
     $diff = (& gh pr diff $Pr) -join "`n"
     if ($diff.Length -gt 200000) { $diff = $diff.Substring(0, 200000) + "`n(diff truncated)" }
-    $task = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ci-digest.md')) +
+    $task = (Read-ProjectTemplate 'ci-digest.md') +
         "`n`nPULL REQUEST: #$Pr $($p.title)`n`nPULL REQUEST DIFF:`n$diff`n"
     [IO.File]::WriteAllText((Join-Path $work 'repo\CI_TASK.md'), $task, $utf8)
 

@@ -21,8 +21,9 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Policy.ps1')
 
-$Blocked = @('.claude/', '.agents/', '.github/', '.cargo/')
-$BlockedFiles = @('CLAUDE.md', 'GEMINI.md', 'AGENTS.md', 'SECURITY.md')
+# project.json agy.blockedPrefixes / agy.blockedFiles add to the kit floor below; they cannot remove it.
+$Blocked = Join-Unique @('.claude/', '.agents/', '.github/') $Project.agy.blockedPrefixes
+$BlockedFiles = Join-Unique @('CLAUDE.md', 'GEMINI.md', 'AGENTS.md', 'SECURITY.md') $Project.agy.blockedFiles
 
 function Test-Allowed([string]$p) {
     $p = $p.Replace('\', '/')

@@ -18,56 +18,35 @@
 #   review-required  always merge through the pr-reviewer
 # Parking labels (the selector skips these issues): blocked, agent-failed.
 
-[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # gh speaks UTF-8 (titles use – and ·)
+. (Join-Path $PSScriptRoot 'Project.ps1')   # $Project = <repo>/.claude/project.json
 
-$ReviewLabels = @('crypto', 'sync', 'file-format', 'memory-hygiene', 'browser-integration',
-    'severity:critical', 'severity:high', 'review-required')
+# All lists below come from project.json (review.*). The kit adds a floor a project cannot
+# remove: the review gate itself, CI and the project config are always sensitive and high-risk,
+# so a PR can never weaken the gate without the pr-reviewer seeing it at full depth.
+$KitFloorSensitive = @('.github/', '.claude/', '.agents/', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md')
+$KitFloorHighRisk = @('.github/', '.claude/scripts/', '.claude/agents/', '.claude/skills/issue/', '.claude/settings', '.claude/project.json')
+
+function Join-Unique([object[]]$a, [object[]]$b) { return @(@($a) + @($b) | Where-Object { $_ } | ForEach-Object { [string]$_ } | Select-Object -Unique) }
+
+$ReviewLabels = Join-Unique $Project.review.labels @('severity:critical', 'severity:high', 'review-required')
 
 # Matched against EVERY part of the leading [A/B] tag, case-insensitive.
-$ReviewTitleWords = @('Crypto', 'Sync', 'File format', 'Memory hygiene', 'Keyfile', 'Duress',
-    'Distribution', 'Release', 'Update', 'Updates', 'Updater', 'Signing', 'CI', 'Pipeline',
-    'Security', 'Network', 'Browser')
+$ReviewTitleWords = @($Project.review.titleWords)
 
 # A diff touching any of these goes to the pr-reviewer even when the issue looks routine.
 # Prefixes end in '/'; anything else is an exact file or a file-name prefix.
-# Deliberately NOT listed: src-tauri/src/lib.rs and main.rs. They hold most #[tauri::command]
-# handlers (including the unlock commands and the Windows Hello evict(...) calls), but listing
-# them would send almost every code PR to the pr-reviewer. The first-pass review
-# (hydrogen-review.ps1) and the CI tests cover them; an issue that changes those calls should
-# carry a review label (crypto / memory-hygiene). Revisit if that proves too weak.
-# policy-selfcheck.ps1 (run by verify.ps1) asserts the entries below stay present.
-$SensitivePrefixes = @(
-    'src-tauri/src/crypto/', 'src-tauri/src/vault/', 'src-tauri/src/update/',
-    'src-tauri/src/bridge/', 'src-tauri/src/sync/', 'src-tauri/src/bin/',
-    'src-tauri/src/os/memory', 'src-tauri/src/os/clipboard', 'src-tauri/src/os/pipe',
-    'src-tauri/src/os/native_host', 'src-tauri/src/os/session', 'src-tauri/src/os/private_dir',
-    'src-tauri/src/os/win_hello', 'src-tauri/src/totp/',
-    'src-tauri/src/os/ancestry', 'src-tauri/src/os/replace', 'src-tauri/src/os/recycle',
-    'src-tauri/src/net',
-    'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/tauri.conf.json', 'src-tauri/build.rs',
-    'src-tauri/capabilities/', 'src-tauri/permissions/', 'src-tauri/windows/', 'src-tauri/windows-app-manifest',
-    'src/package.json', 'src/package-lock.json', 'extension/',
-    '.github/', '.claude/', '.agents/', '.cargo/', 'scripts/',
-    'docs/spec/', 'docs/FORMAT.md', 'docs/testing/',
-    'SECURITY.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.md', 'release-please-config.json', '.release-please-manifest.json'
-)
+# policy-selfcheck.ps1 (run by verify.ps1) asserts the project's must-be-sensitive samples match.
+$SensitivePrefixes = Join-Unique $Project.review.sensitivePrefixes $KitFloorSensitive
 
 $ParkLabels = @('blocked', 'agent-failed')
 
 # High-risk work: the pr-reviewer's /code-review never runs below `high` here, whatever the
 # first-pass scorecard says (review-level.ps1). Good results on routine PRs say nothing about these.
-$HighRiskLabels = @('severity:critical', 'severity:high', 'crypto', 'file-format', 'sync', 'memory-hygiene',
-    'browser-integration')
-$HighRiskTitleWords = @('Crypto', 'File format', 'Memory hygiene', 'Keyfile', 'Duress', 'Sync', 'Security', 'Signing',
-    'Updater', 'Update', 'Updates', 'Release', 'Distribution', 'Browser', 'Network', 'CI', 'Pipeline')
-# Secrets, unlock, browser bridge, network, signing/release, and the review gate itself (a change
-# to how review depth is decided is never reviewed at a depth it could have lowered).
-$HighRiskPrefixes = @('src-tauri/src/crypto/', 'src-tauri/src/vault/', 'src-tauri/src/update/', 'src-tauri/src/sync/',
-    'src-tauri/src/os/memory', 'src-tauri/src/bridge/', 'src-tauri/src/os/clipboard', 'src-tauri/src/os/pipe',
-    'src-tauri/src/os/native_host', 'src-tauri/src/os/session', 'src-tauri/src/os/private_dir',
-    'src-tauri/src/os/win_hello', 'src-tauri/src/totp/', 'src-tauri/src/net', 'src-tauri/src/bin/',
-    'src-tauri/capabilities/', 'src-tauri/permissions/', 'extension/',
-    'docs/FORMAT.md', '.github/', '.claude/scripts/', '.claude/agents/', '.claude/skills/issue/', '.claude/settings')
+$HighRiskLabels = Join-Unique $Project.review.highRiskLabels @('severity:critical', 'severity:high')
+$HighRiskTitleWords = @($Project.review.highRiskTitleWords)
+# The review gate itself is always here (a change to how review depth is decided is never
+# reviewed at a depth it could have lowered).
+$HighRiskPrefixes = Join-Unique $Project.review.highRiskPrefixes $KitFloorHighRisk
 
 # Why the issues + PR paths are high-risk, or '' when they are not. Pass EVERY issue the PR is
 # linked to: one high-risk issue makes the PR high-risk.
@@ -94,7 +73,7 @@ function Get-HighRiskReason($issues, [string[]]$paths) {
 # ALL hold: not high-risk, the first pass posted a result for this PR head, the scorecard
 # (hydrogen-stats.ps1 -Decision) says exactly DROP, and this PR is not a spot check (1 in 4,
 # random). Everything else, including any input that is missing or unexpected, is `high`.
-$ReviewSpotCheckOneIn = 4
+$ReviewSpotCheckOneIn = [Math]::Max(2, [int]$Project.review.spotCheckOneIn)
 function Get-ReviewLevel([string]$risk, [bool]$firstPass, [string]$scorecard, [int]$roll) {
     if ($risk) { return "high (high-risk: $risk; never lowered)" }
     if (-not $firstPass) { return 'high (no first-pass result for this PR head)' }
@@ -108,14 +87,16 @@ function Get-LabelNames($issue) { return @($issue.labels | ForEach-Object { [str
 function Get-Route($issue) {
     $labels = Get-LabelNames $issue
     $title = [string]$issue.title
-    $opus = @{ model = 'claude-opus-5.5'; runner = 'claude'; target = 'opus' }
-    $sonnet = @{ model = 'claude-sonnet-5.5'; runner = 'claude'; target = 'sonnet' }
+    $opus = @{ model = [string]$Project.models.high; runner = 'claude'; target = 'opus' }
+    $sonnet = @{ model = [string]$Project.models.default; runner = 'claude'; target = 'sonnet' }
 
     if ($labels -contains 'route:opus') { return $opus + @{ reason = 'pinned by label route:opus' } }
     if ($labels -contains 'severity:critical') { return $opus + @{ reason = 'severity:critical' } }
     $high = $labels -contains 'severity:high'
-    if ($high -and (($labels -contains 'crypto') -or ($labels -contains 'sync'))) {
-        return $opus + @{ reason = 'severity:high crypto/sync' }
+    # review.opusLabels: domain labels that send severity:high work to Opus (e.g. crypto, sync).
+    $opusHit = @($labels | Where-Object { @($Project.review.opusLabels) -contains $_ })
+    if ($high -and $opusHit.Count) {
+        return $opus + @{ reason = "severity:high $($opusHit -join '/')" }
     }
     if ($labels -contains 'route:claude') { return $sonnet + @{ reason = 'pinned by label route:claude' } }
 
@@ -126,7 +107,7 @@ function Get-Route($issue) {
         ($labels -contains 'docs') -or ($labels -contains 'documentation') -or ($labels -contains 'spec-inconsistency')
     $domain = @($labels | Where-Object { $docsOnly -notcontains $_ })
     if ($docsSignal -and $domain.Count -eq 0 -and -not $high) {
-        return @{ model = 'gemini-4-hydrogen'; runner = 'agy'; target = 'gemini-4-hydrogen-high'; reason = 'docs/spec prose only' }
+        return @{ model = [string]$Project.models.docs; runner = 'agy'; target = 'gemini-4-hydrogen-high'; reason = 'docs/spec prose only' }
     }
     return $sonnet + @{ reason = 'code, UI or tests' }
 }
@@ -188,7 +169,7 @@ function Get-RepoOwner {
 
 # gh --body with quotes breaks under Windows PowerShell 5.1; always go through a file.
 function Write-BodyFile([string]$text) {
-    $f = [IO.Path]::Combine([IO.Path]::GetTempPath(), "shush-body-$([guid]::NewGuid().ToString('N')).md")
+    $f = [IO.Path]::Combine([IO.Path]::GetTempPath(), "$($Project.id)-body-$([guid]::NewGuid().ToString('N')).md")
     [IO.File]::WriteAllText($f, $text, (New-Object Text.UTF8Encoding($false)))
     return $f
 }

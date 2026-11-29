@@ -4,7 +4,7 @@
 # the worker checks every pointer against the code and never cites the brief as fact. In replay
 # tests (2026-11-26) the core fix was right 3 of 3 times, but it missed compatibility and fallbacks.
 #
-# The brief is cached in the shared git folder (<git-common-dir>/shush-hydrogen/), so a retry or a
+# The brief is cached in the shared git folder (<git-common-dir>/<project-id>-hydrogen/), so a retry or a
 # second worktree reuses it while the issue is unchanged (same updated_at, under 3 days old). It is
 # never posted on GitHub: issue-brief.ps1 shows maintainers' comments as trusted, and this text can
 # be shaped by an untrusted issue body.
@@ -34,7 +34,7 @@ $updated = [string]$issue.updated_at
 
 # --- cache, shared by every worktree of this clone ---
 $common = (& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()
-$cacheDir = Join-Path $common 'shush-hydrogen'
+$cacheDir = Join-Path $common "$($Project.id)-hydrogen"
 $cache = Join-Path $cacheDir "brief-$Number.md"
 if (-not $Refresh -and (Test-Path -LiteralPath $cache)) {
     $c = [IO.File]::ReadAllText($cache)
@@ -63,7 +63,7 @@ try {
 
     $brief = (& powershell -NoProfile -File (Join-Path $PSScriptRoot 'issue-brief.ps1') -Number $Number) -join "`n"
     if (-not $brief) { Out-Unavailable 'cannot read the issue' }
-    $task = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'hydrogen-brief.md')) + "`n`nISSUE:`n$brief`n"
+    $task = (Read-ProjectTemplate 'hydrogen-brief.md') + "`n`nISSUE:`n$brief`n"
     [IO.File]::WriteAllText((Join-Path $work 'repo\BRIEF_TASK.md'), $task, $utf8)
 
     $prompt = 'Read BRIEF_TASK.md in the current directory (it is not part of the repository) and do exactly what it says. Do not edit any file.'
