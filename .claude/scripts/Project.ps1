@@ -34,6 +34,11 @@ function Read-ProjectConfig {
     foreach ($k in $defaults.Keys) {
         if (-not ($cfg.PSObject.Properties.Name -contains $k)) { $cfg | Add-Member -NotePropertyName $k -NotePropertyValue $defaults[$k] }
     }
+    # models: merged per key, so a partial object never yields an empty model name.
+    foreach ($p in $defaults.models.PSObject.Properties) {
+        if (-not $cfg.models.($p.Name)) { $cfg.models | Add-Member -Force -NotePropertyName $p.Name -NotePropertyValue $p.Value }
+    }
+    if (-not $cfg.models.docsTarget) { $cfg.models | Add-Member -Force -NotePropertyName docsTarget -NotePropertyValue "$($cfg.models.docs)-high" }
     $reviewDefaults = [ordered]@{
         labels = @('severity:critical', 'severity:high', 'review-required'); titleWords = @('Security', 'Release', 'CI', 'Pipeline')
         sensitivePrefixes = @('.github/', '.claude/', 'CLAUDE.md'); highRiskLabels = @('severity:critical', 'severity:high')

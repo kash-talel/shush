@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 # The kit floor is checked for every project, whatever project.json says.
 $kitSamples = @('.github/workflows/ci.yml', '.claude/scripts/Policy.ps1', '.claude/project.json',
     '.agents/skills/issue/SKILL.md', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md')
-$kitHighRisk = @('.claude/project.json', '.claude/scripts/merge-pr.ps1', '.github/workflows/ci.yml')
+$kitHighRisk = @('.claude/project.json', '.claude/project-rules.md', '.claude/kit.lock', '.claude/commands/routing.md', '.claude/scripts/merge-pr.ps1', '.github/workflows/ci.yml')
 
 $sc = $Project.selfcheck
 $bad = @()
