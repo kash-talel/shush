@@ -143,7 +143,9 @@ when the first pass was unavailable.
 - **APPROVE**: push fix commits with `git push origin HEAD:<headRefName>`, then
   `powershell -NoProfile -File .claude/scripts/merge-pr.ps1 -Pr <PR> -Reviewed`
   with `run_in_background` (waits for CI, merges, removes `ai-review`; never `gh pr merge` yourself).
-  - exit 5 (CI failed): read `gh run view <id> --log-failed`, fix as a review round, push, rerun.
+  - exit 5 (CI failed): start from the `CI DIGEST` at the end of merge-pr's output (verbatim key
+    log lines, then Hydrogen's cause/fix leads); read `gh run view <id> --log-failed` only if it
+    does not explain the failure. Fix as a review round, push, rerun.
   - exit 6 (main moved): `git fetch origin main; git merge --no-edit origin/main` (resolve
     conflicts keeping both sides' intent; never drop another runner's work), verify again,
     `git push origin HEAD:<headRefName>`, rerun. Merge, do not rebase: the PR is squashed on

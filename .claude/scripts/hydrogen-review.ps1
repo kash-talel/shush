@@ -7,19 +7,8 @@
 # Replay tests (2026-11-26): caught 3 of 3 seeded bugs with no false alarms on a clean PR, but only
 # about 1 in 5 of the real problems Opus later fixed (it misses compatibility and tool defaults).
 #
-# Confinement (probed 2026-11-26 with canary files, #280): `--mode plan --sandbox` alone does NOT
-# confine agy. With the owner's own settings it read files outside the snapshot (home folder, temp
-# canaries), ran shell commands and reached the network, and a plan-mode run writes plan files
-# under ~/.gemini. The cause: the owner's settings.json is "always-proceed" with a big allow list.
-# So the run gets its own --settings (written next to the snapshot): permission mode
-# "request-review", no trusted workspaces, and allow rules ONLY for read_file / list_dir /
-# grep_search / find_by_name on the snapshot folder. Headless agy cannot prompt, so any other
-# tool (shell, URL fetch, MCP, browser, a read outside the snapshot) is auto-denied and the run
-# aborts with `denied_actions` (fail closed: exit 7, nothing posted). Allow rules must not contain
-# globs: they feed agy's terminal sandbox, which rejects them. Before posting, the answer is
-# scanned for secret-like strings (tokens, signing keys, local profile paths); a hit
-# withholds the comment (exit 7). Residual risk: a hostile issue can still make agy read any file
-# inside the snapshot (the repo itself, which is public) and shape its answer text.
+# Confinement, snapshot and answer scrubbing live in Hydrogen.ps1 (#280). Before posting, the answer
+# is scanned for secret-like strings and local paths; a hit withholds the comment (exit 7).
 #
 # Usage:  powershell -NoProfile -File .claude/scripts/hydrogen-review.ps1 -Pr <number> [-TimeoutMinutes 25]
 # Exit:   0 no findings   3 findings (posted on the PR)   7 unavailable (agy missing, timeout, bad output)
@@ -37,6 +26,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Policy.ps1')
+. (Join-Path $PSScriptRoot 'Hydrogen.ps1')
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # gh and issue-brief speak UTF-8
 $Marker = 'hydrogen-review'
 $trusted = @('OWNER', 'MEMBER', 'COLLABORATOR')   # only their marker comments count (public repo)
@@ -50,9 +40,7 @@ function Out-Result([int]$code, [string]$line, [string]$text) {
 trap { Write-Output "HYDROGEN #${Pr}: unavailable: $($_.Exception.Message)"; exit 7 }
 
 # Snapshots left behind by a killed run (merge-pr stops this script with taskkill when CI fails).
-Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'shush-hydrogen-*' -ErrorAction SilentlyContinue |
-    Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-2) } |
-    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+Remove-StaleHydrogenWork
 
 $p = (& gh pr view $Pr --json number,title,headRefOid,closingIssuesReferences) | ConvertFrom-Json
 if (-not $p.headRefOid) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: cannot read the PR" '' }
@@ -75,26 +63,17 @@ $paths = Get-PrPaths $Pr
 if ($paths.Count -gt 0 -and @($paths | Where-Object { $_ -notmatch '\.md$' }).Count -eq 0) {
     Out-Result 8 "HYDROGEN #${Pr}: skipped (Markdown only)" ''
 }
-$agy = Get-Command agy -ErrorAction SilentlyContinue
-if (-not $agy) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: agy is not on PATH" '' }
+if (-not (Get-Command agy -ErrorAction SilentlyContinue)) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: agy is not on PATH" '' }
 
 # --- snapshot of the PR head, outside every worktree ---
 $repo = (& git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
-$work = Join-Path ([IO.Path]::GetTempPath()) "shush-hydrogen-$Pr-$([guid]::NewGuid().ToString('N').Substring(0,8))"
-$snap = Join-Path $work 'repo'
-New-Item -ItemType Directory -Force -Path $snap | Out-Null
+$work = $null
 $utf8 = New-Object Text.UTF8Encoding($false)
 try {
     $ErrorActionPreference = 'Continue'   # git/gh write progress to stderr
     & git -C $repo fetch --quiet origin "pull/$Pr/head" 2>$null
-    & git -C $repo cat-file -e "$oid^{commit}" 2>$null
-    if ($LASTEXITCODE -ne 0) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: cannot fetch head $oid" '' }
-    $tar = Join-Path $work 'head.tar'
-    & git -C $repo archive --format=tar -o $tar $oid
-    # Windows' own tar: Git's tar misreads C:\ paths.
-    & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $tar -C $snap
-    if ($LASTEXITCODE -ne 0) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: cannot unpack the snapshot" '' }
-    Remove-Item -LiteralPath $tar -Force
+    try { $work = New-HydrogenSnapshot -Tag $Pr -Oid $oid } catch { Out-Result 7 "HYDROGEN #${Pr}: unavailable: $($_.Exception.Message)" '' }
+    $snap = Join-Path $work 'repo'
 
     $issueNo = $null
     $refs = @($p.closingIssuesReferences)
@@ -108,47 +87,13 @@ try {
         "`n`nPULL REQUEST: #$Pr $($p.title)`n`nISSUE:`n$brief`n`nPULL REQUEST DIFF:`n$diff`n"
     [IO.File]::WriteAllText((Join-Path $snap 'REVIEW_TASK.md'), $task, $utf8)
 
-    # --- run agy, bounded ---
-    $out = Join-Path $work 'out.json'; $err = Join-Path $work 'err.txt'
+    # --- run agy, bounded and confined (Hydrogen.ps1) ---
     $prompt = 'Read REVIEW_TASK.md in the current directory (it is not part of the repository) and do exactly what it says. Do not edit any file.'
-    $snapFull = (Get-Item -LiteralPath $snap).FullName
-    $allow = @(foreach ($t in 'read_file', 'list_dir', 'grep_search', 'find_by_name') { "$t($snapFull)" })
-    $settings = Join-Path $work 'agy-settings.json'
-    [IO.File]::WriteAllText($settings, (@{ toolPermission = 'request-review'; trustedWorkspaces = @()
-        permissions = @{ allow = $allow; deny = @() } } | ConvertTo-Json -Depth 5), $utf8)
-    $argLine = "-p `"$prompt`" --model $Model --mode plan --sandbox --settings `"$settings`" --output-format json"
-    $proc = Start-Process -FilePath $agy.Source -ArgumentList $argLine -WorkingDirectory $snap `
-        -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -PassThru
-    $null = $proc.Handle   # keep the handle so ExitCode is readable later
-    if (-not $proc.WaitForExit($TimeoutMinutes * 60 * 1000)) {
-        & taskkill /T /F /PID $proc.Id 2>$null | Out-Null
-        Out-Result 7 "HYDROGEN #${Pr}: unavailable: no answer within $TimeoutMinutes minutes" ''
-    }
-
-    $resp = $null; $denied = ''
-    try {
-        $j = [IO.File]::ReadAllText($out) | ConvertFrom-Json
-        $resp = $j.response
-        if ($j.denied_actions) { $denied = ' Denied: ' + ((@($j.denied_actions) | ForEach-Object { $_.action }) -join ',') + ' (confinement, #280).' }
-    } catch { }
-    if (-not $resp) {
-        $tail = $denied + $(if (Test-Path $err) { ((Get-Content -LiteralPath $err -Tail 3) -join ' ') } else { '' })
-        Out-Result 7 "HYDROGEN #${Pr}: unavailable: agy exit $($proc.ExitCode), no response. $tail" ''
-    }
-    $resp = [regex]::Replace([string]$resp, '\]\(file:///[^)]*\)', ']')   # local links mean nothing on GitHub
-    # Strip the snapshot path in any form (short 8.3 or long, any case, / or \): it holds the user name.
-    $leaf = [regex]::Escape((Split-Path -Leaf $work))
-    $resp = [regex]::Replace($resp, "(?i)(?:[a-z]:)?[\\/][^\s``""'<>|*?]*?$leaf[\\/]repo(?:[\\/]|\b)", '')
-    # Never post secret-like text (#280): the answer goes on a public PR.
-    # Case-sensitive key prefixes: minisign secret keys start RWRTY0Iy (public keys, which PRs pin,
-    # do not); a Tauri signing key is the base64 of an "untrusted comment: rsign/minisign encrypted
-    # secret key" file. com.shush.vault alone is the app's public identifier, not a secret: the real
-    # vault path is caught by the %APPDATA% check above.
-    $secretRx = 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|-----BEGIN [A-Z ]*PRIVATE KEY|RWRTY0Iy[A-Za-z0-9+/=]{20,}|dW50cnVzdGVkIGNvbW1lbnQ6I(?:HJzaWdu|G1pbmlzaWduIGVuY3J5cHRlZ)|(?i:untrusted comment:[^\n]*secret key)|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9]{20,}|(?i:[\\/]\.ssh[\\/]|[\\/]\.gemini[\\/]|(?<![\w.-])(?:[a-z]:|[\\/][a-z])?[\\/]+users[\\/]+[^\s\\/]+[\\/])'
-    foreach ($localPath in @($env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA)) {
-        if ($localPath -and $resp.IndexOf($localPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: answer held back (it names a local path)" '' }
-    }
-    if ($resp -cmatch $secretRx) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: answer held back (secret-like text)" '' }
+    $run = Invoke-HydrogenAgent -Work $work -Prompt $prompt -Model $Model -TimeoutMinutes $TimeoutMinutes
+    if (-not $run.Response) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: $($run.Error)" '' }
+    $safe = Protect-HydrogenAnswer -Work $work -Text $run.Response
+    if (-not $safe.Text) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: $($safe.Error)" '' }
+    $resp = $safe.Text
     $m = [regex]::Match($resp, '(?ms)^\W*FINDINGS\W*:?\s*(.*?)(?=^\W*CHECKED\W*:|\z)')
     if (-not $m.Success) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: answer has no FINDINGS line" $resp }
     # Clean only when the whole FINDINGS value is "none" (markdown allowed); anything more is a finding.
@@ -166,5 +111,5 @@ try {
     Out-Result 3 "HYDROGEN #${Pr}: FINDINGS posted on the PR ($($oid.Substring(0,9)))" $resp
 }
 finally {
-    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    if ($work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }
