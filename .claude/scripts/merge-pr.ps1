@@ -67,9 +67,9 @@ function Stop-FirstPass {
 # --- wait for required checks, quietly ---
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 $start = Get-Date
-$rerun = $false
+$rerun = $false; $rerunTried = $false
 while ($true) {
-    $json = & gh pr checks $Pr --required --json name,bucket,link 2>$null
+    $json = Invoke-Quiet { gh pr checks $Pr --required --json name,bucket,link }
     $checks = @()
     if ($json) { try { $checks = @($json | ConvertFrom-Json) } catch { $checks = @() } }
     $pending = @($checks | Where-Object { $_.bucket -eq 'pending' })
@@ -81,9 +81,10 @@ while ($true) {
         # tests). Use * for non-ASCII characters: this file has no BOM, so PowerShell 5.1 misreads them.
         $retryJob = [string]$Project.ciRetryJob
         $ci = if ($retryJob) { $failed | Where-Object { $_.name -like $retryJob } | Select-Object -First 1 }
-        if (-not $rerun -and $ci -and ($failed.Count -eq 1) -and ([string]$ci.link -match '/runs/(\d+)')) {
-            & gh run rerun $Matches[1] --failed 2>$null | Out-Null
-            $rerun = $true
+        if (-not $rerunTried -and $ci -and ($failed.Count -eq 1) -and ([string]$ci.link -match '/runs/(\d+)')) {
+            $runId = $Matches[1]; Invoke-Quiet { gh run rerun $runId --failed } | Out-Null
+            $rerunTried = $true; $rerun = ($LASTEXITCODE -eq 0)
+            if (-not $rerun) { Write-Output "WARN: gh run rerun $runId failed (exit $LASTEXITCODE); not retried"; continue }
             Start-Sleep -Seconds 30
             continue
         }
@@ -127,7 +128,9 @@ if ($fp) {
 }
 
 # --- merge (no --admin: the ruleset's required checks are green now) ---
-$err = & gh pr merge $Pr --squash 2>&1
+$old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+$err = & gh pr merge $Pr --squash 2>&1 | ForEach-Object { [string]$_ }
+$ErrorActionPreference = $old
 if ($LASTEXITCODE -ne 0) {
     $p = View
     if ($p.state -eq 'MERGED') { Write-Output "MERGED #$Pr ($($p.url))"; exit 0 }
