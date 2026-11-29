@@ -142,6 +142,8 @@ enum Dl {
     Body(Vec<u8>),
     /// Write half, then a network error.
     NetErr,
+    /// Write half, then a permanent refusal (a 404, a wrong size).
+    Refused,
     /// Write half, then the gate closes.
     AirGap,
 }
@@ -150,6 +152,8 @@ struct Src {
     files: RefCell<HashMap<String, Vec<u8>>>,
     /// Replaces `files` after the first complete feed fetch (a deploy between two checks).
     next: RefCell<Option<HashMap<String, Vec<u8>>>>,
+    /// Replaces `files` after `latest.json` is read (a deploy between release.json and it).
+    after_latest: RefCell<Option<HashMap<String, Vec<u8>>>>,
     body: Vec<u8>,
     script: RefCell<Vec<Dl>>,
     downloads: Cell<usize>,
@@ -160,6 +164,7 @@ impl Src {
         Self {
             files: RefCell::new(files),
             next: RefCell::new(None),
+            after_latest: RefCell::new(None),
             body: fx.installer.clone(),
             script: RefCell::new(script),
             downloads: Cell::new(0),
@@ -175,6 +180,11 @@ impl Fetch for Src {
             .get(path)
             .cloned()
             .ok_or_else(|| NetError::Io("404".into()));
+        if path.ends_with("latest.json") {
+            if let Some(n) = self.after_latest.borrow_mut().take() {
+                *self.files.borrow_mut() = n;
+            }
+        }
         if path.ends_with("release.json.minisig") {
             if let Some(n) = self.next.borrow_mut().take() {
                 *self.files.borrow_mut() = n;
@@ -206,6 +216,10 @@ impl Source for Src {
             Dl::NetErr => {
                 out.write_all(half).unwrap();
                 Err(NetError::Io("connection reset".into()))
+            }
+            Dl::Refused => {
+                out.write_all(half).unwrap();
+                Err(NetError::Refused("unexpected HTTP status".into()))
             }
             Dl::AirGap => {
                 out.write_all(half).unwrap();
@@ -325,6 +339,40 @@ fn latest_json_must_agree_with_release_json() {
     let src2 = Src::new(&fx, other_url, vec![]);
     assert_eq!(code(run(&fx, &src2, &d, "0.2.0")), "UPDATE_FEED_MISMATCH");
     assert_eq!(src.downloads.get() + src2.downloads.get(), 0);
+    assert_clean(&d);
+}
+
+#[test]
+fn deploy_between_release_and_latest_json_is_rechecked_once() {
+    let fx = Fx::new();
+    let stale = || {
+        fx.feed_with(
+            "0.2.0",
+            Latest {
+                version: "0.1.9",
+                url: URL,
+                sig: Some(fx.good_sig()),
+            },
+        )
+    };
+    let d = dirs();
+    let src = Src::new(&fx, stale(), vec![]);
+    *src.after_latest.borrow_mut() = Some(fx.feed("0.2.0"));
+    assert_eq!(run(&fx, &src, &d, "0.2.0").unwrap().version(), "0.2.0");
+
+    // A second mismatch is final.
+    let d2 = dirs();
+    let src = Src::new(&fx, stale(), vec![]);
+    assert_eq!(code(run(&fx, &src, &d2, "0.2.0")), "UPDATE_FEED_MISMATCH");
+}
+
+#[test]
+fn permanent_download_errors_are_not_retried() {
+    let fx = Fx::new();
+    let d = dirs();
+    let src = Src::new(&fx, fx.feed("0.2.0"), vec![Dl::Refused, Dl::Ok]);
+    assert_eq!(code(run(&fx, &src, &d, "0.2.0")), "UPDATE_DOWNLOAD_FAILED");
+    assert_eq!(src.downloads.get(), 1);
     assert_clean(&d);
 }
 

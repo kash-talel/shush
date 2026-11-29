@@ -124,7 +124,7 @@ fn valid_request(host: &str, path: &str, user_agent: &str) -> bool {
 
 /// Parses a download URL: `https` on the default port, a host name, no credentials.
 pub(crate) fn download_target(url: &str) -> Result<url::Url, NetError> {
-    let bad = || NetError::Io("download URL is not an allowed https URL".into());
+    let bad = || NetError::Refused("download URL is not an allowed https URL".into());
     let u = url::Url::parse(url).map_err(|_| bad())?;
     let named_host = matches!(u.host(), Some(url::Host::Domain(h)) if !h.is_empty());
     if u.scheme() != "https"
@@ -191,6 +191,8 @@ fn connect_within<T>(
 struct Pull<'a, R> {
     r: &'a mut R,
     buf: Vec<u8>,
+    /// Bytes of `buf` that hold data (the rest is reusable scratch, zeroed once).
+    filled: usize,
     pos: usize,
     eof: bool,
     deadline: std::time::Instant,
@@ -200,30 +202,32 @@ struct Pull<'a, R> {
 impl<R: std::io::Read> Pull<'_, R> {
     /// Unconsumed bytes, reading more if none are buffered. Empty means end of stream.
     fn fill(&mut self) -> Result<&[u8], NetError> {
-        if self.pos == self.buf.len() && !self.eof {
+        if self.pos == self.filled && !self.eof {
             (self.gate)()?;
             if std::time::Instant::now() > self.deadline {
                 return Err(NetError::Io("timed out".into()));
             }
-            self.buf.resize(64 * 1024, 0);
+            if self.buf.is_empty() {
+                self.buf.resize(64 * 1024, 0);
+            }
             self.pos = 0;
             match self.r.read(&mut self.buf) {
                 Ok(n) => {
-                    self.buf.truncate(n);
+                    self.filled = n;
                     self.eof = n == 0;
                 }
                 // A peer that closes without close_notify: completeness is checked by length.
                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    self.buf.clear();
+                    self.filled = 0;
                     self.eof = true;
                 }
                 Err(e) => {
-                    self.buf.clear();
+                    self.filled = 0;
                     return Err(NetError::Io(e.to_string()));
                 }
             }
         }
-        Ok(&self.buf[self.pos..])
+        Ok(&self.buf[self.pos..self.filled])
     }
 
     fn consume(&mut self, n: usize) {
@@ -272,9 +276,11 @@ pub(crate) fn read_download<R: std::io::Read>(
     gate: &dyn Fn() -> Result<(), NetError>,
 ) -> Result<Hop, NetError> {
     let err = |m: &str| NetError::Io(m.into());
+    let refused = |m: &str| NetError::Refused(m.into());
     let mut p = Pull {
         r,
         buf: Vec::new(),
+        filled: 0,
         pos: 0,
         eof: false,
         deadline,
@@ -311,9 +317,9 @@ pub(crate) fn read_download<R: std::io::Read>(
                 }
             }
             "transfer-encoding" if v.eq_ignore_ascii_case("chunked") => chunked = true,
-            "transfer-encoding" => return Err(err("unsupported transfer encoding")),
+            "transfer-encoding" => return Err(refused("unsupported transfer encoding")),
             "content-encoding" if !v.eq_ignore_ascii_case("identity") => {
-                return Err(err("unsupported content encoding"))
+                return Err(refused("unsupported content encoding"))
             }
             "location" => location = Some(v.to_owned()),
             _ => {}
@@ -325,22 +331,25 @@ pub(crate) fn read_download<R: std::io::Read>(
             return location
                 .filter(|l| !l.is_empty())
                 .map(Hop::Redirect)
-                .ok_or_else(|| err("redirect without a location"));
+                .ok_or_else(|| refused("redirect without a location"));
         }
+        // 408 (timeout) and 429 (rate limit) can succeed later; other 4xx never do.
+        "408" | "429" => return Err(err("unexpected HTTP status")),
+        c if c.starts_with('4') => return Err(refused("unexpected HTTP status")),
         _ => return Err(err("unexpected HTTP status")),
     }
     if chunked && content_length.is_some() {
         return Err(err("malformed response"));
     }
     if content_length.is_some_and(|n| n != expected_len) {
-        return Err(err("response size does not match the signed size"));
+        return Err(refused("response size does not match the signed size"));
     }
 
     let mut written: u64 = 0;
     let mut sink = |written: &mut u64, b: &[u8]| -> Result<(), NetError> {
         *written += b.len() as u64;
         if *written > expected_len {
-            return Err(err("response too large"));
+            return Err(refused("response too large"));
         }
         out.write_all(b)
             .map_err(|_| err("could not write the download"))
@@ -401,6 +410,17 @@ pub enum NetError {
     #[error("Network error: {0}")]
     /// The OS refused the socket.
     Io(String),
+    #[error("Network error: {0}")]
+    /// The server's answer can never succeed on a retry (a 4xx status, a wrong size, a bad
+    /// redirect).
+    Refused(String),
+}
+
+impl NetError {
+    /// True when trying the same request again could succeed.
+    pub fn is_transient(&self) -> bool {
+        matches!(self, NetError::Io(_))
+    }
 }
 
 /// The one switch. Starts air-gapped.
@@ -685,12 +705,12 @@ impl NetGate {
                     Hop::Redirect(location) => {
                         target = target
                             .join(&location)
-                            .map_err(|_| NetError::Io("bad redirect".into()))
+                            .map_err(|_| NetError::Refused("bad redirect".into()))
                             .and_then(|u| download_target(u.as_str()))?;
                     }
                 }
             }
-            Err(NetError::Io("too many redirects".into()))
+            Err(NetError::Refused("too many redirects".into()))
         }
     }
 
@@ -1432,6 +1452,20 @@ mod tests {
         .0
         .is_err());
         assert!(dl(b"HTTP/1.1 404 Not Found\r\n\r\n", 3).0.is_err());
+        // Retry classification (#206): permanent answers are Refused, passing ones transient.
+        let transient = |raw: &[u8], n| match dl(raw, n).0 {
+            Err(e) => e.is_transient(),
+            Ok(_) => panic!("expected an error"),
+        };
+        assert!(!transient(b"HTTP/1.1 404 Not Found\r\n\r\n", 3));
+        assert!(!transient(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc",
+            3
+        ));
+        assert!(!transient(b"HTTP/1.1 302 Found\r\n\r\n", 3));
+        assert!(transient(b"HTTP/1.1 429 Too Many Requests\r\n\r\n", 3));
+        assert!(transient(b"HTTP/1.1 408 Request Timeout\r\n\r\n", 3));
+        assert!(transient(b"HTTP/1.1 503 Service Unavailable\r\n\r\n", 3));
         assert!(
             dl(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nabc", 3)
                 .0
