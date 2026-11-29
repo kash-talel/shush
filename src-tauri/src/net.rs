@@ -333,6 +333,8 @@ pub(crate) fn read_download<R: std::io::Read>(
                 .map(Hop::Redirect)
                 .ok_or_else(|| refused("redirect without a location"));
         }
+        // 408 (timeout) and 429 (rate limit) can succeed later; other 4xx never do.
+        "408" | "429" => return Err(err("unexpected HTTP status")),
         c if c.starts_with('4') => return Err(refused("unexpected HTTP status")),
         _ => return Err(err("unexpected HTTP status")),
     }
@@ -1450,6 +1452,20 @@ mod tests {
         .0
         .is_err());
         assert!(dl(b"HTTP/1.1 404 Not Found\r\n\r\n", 3).0.is_err());
+        // Retry classification (#206): permanent answers are Refused, passing ones transient.
+        let transient = |raw: &[u8], n| match dl(raw, n).0 {
+            Err(e) => e.is_transient(),
+            Ok(_) => panic!("expected an error"),
+        };
+        assert!(!transient(b"HTTP/1.1 404 Not Found\r\n\r\n", 3));
+        assert!(!transient(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc",
+            3
+        ));
+        assert!(!transient(b"HTTP/1.1 302 Found\r\n\r\n", 3));
+        assert!(transient(b"HTTP/1.1 429 Too Many Requests\r\n\r\n", 3));
+        assert!(transient(b"HTTP/1.1 408 Request Timeout\r\n\r\n", 3));
+        assert!(transient(b"HTTP/1.1 503 Service Unavailable\r\n\r\n", 3));
         assert!(
             dl(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nabc", 3)
                 .0

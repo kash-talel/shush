@@ -3865,8 +3865,9 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
                         for secs in [5u64, 30, 120] {
                             std::thread::sleep(std::time::Duration::from_secs(secs));
                             let st = h.state::<update::client::UpdateState>();
+                            // A download running now: try again at the next step.
                             let Ok(_idle) = st.downloading.try_lock() else {
-                                return;
+                                continue;
                             };
                             if st
                                 .staged
