@@ -363,12 +363,12 @@ if ($Prune) {
         if (-not $wt.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { continue }
         if ((Split-Path $wt -Leaf) -notmatch '^(agent-|issue-)') { continue }
         if (-not (Test-Path -LiteralPath $wt)) { continue }
-        $gitDir = (& git -C $wt rev-parse --absolute-git-dir 2>$null)
+        $gitDir = (Invoke-Quiet { git -C $wt rev-parse --absolute-git-dir })
         $stamp = @('logs\HEAD', 'HEAD') | ForEach-Object { Join-Path "$gitDir".Trim() $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
         if ($stamp -and ((Get-Date) - (Get-Item -LiteralPath $stamp).LastWriteTime).TotalHours -lt 2) { $kept++; continue }
-        $dirty = @(& git --no-optional-locks -C $wt status --porcelain --untracked-files=normal 2>$null | Where-Object { -not (Test-IgnoredDirty $_) })
+        $dirty = @(Invoke-Quiet { git --no-optional-locks -C $wt status --porcelain --untracked-files=normal } | Where-Object { -not (Test-IgnoredDirty $_) })
         if ($dirty.Count -gt 0) { $kept++; continue }
-        $unpushed = @(& git -C $wt log HEAD --not --remotes --oneline 2>$null)
+        $unpushed = @(Invoke-Quiet { git -C $wt log HEAD --not --remotes --oneline })
         $safe = $unpushed.Count -eq 0
         if (-not $safe) {
             $sha = (& git -C $wt rev-parse HEAD).Trim()

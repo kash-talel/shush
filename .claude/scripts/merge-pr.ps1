@@ -69,7 +69,7 @@ $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 $start = Get-Date
 $rerun = $false
 while ($true) {
-    $json = & gh pr checks $Pr --required --json name,bucket,link 2>$null
+    $json = Invoke-Quiet { gh pr checks $Pr --required --json name,bucket,link }
     $checks = @()
     if ($json) { try { $checks = @($json | ConvertFrom-Json) } catch { $checks = @() } }
     $pending = @($checks | Where-Object { $_.bucket -eq 'pending' })
@@ -82,7 +82,7 @@ while ($true) {
         $retryJob = [string]$Project.ciRetryJob
         $ci = if ($retryJob) { $failed | Where-Object { $_.name -like $retryJob } | Select-Object -First 1 }
         if (-not $rerun -and $ci -and ($failed.Count -eq 1) -and ([string]$ci.link -match '/runs/(\d+)')) {
-            & gh run rerun $Matches[1] --failed 2>$null | Out-Null
+            $runId = $Matches[1]; Invoke-Quiet { gh run rerun $runId --failed } | Out-Null
             $rerun = $true
             Start-Sleep -Seconds 30
             continue
@@ -127,7 +127,9 @@ if ($fp) {
 }
 
 # --- merge (no --admin: the ruleset's required checks are green now) ---
-$err = & gh pr merge $Pr --squash 2>&1
+$old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+$err = & gh pr merge $Pr --squash 2>&1 | ForEach-Object { [string]$_ }
+$ErrorActionPreference = $old
 if ($LASTEXITCODE -ne 0) {
     $p = View
     if ($p.state -eq 'MERGED') { Write-Output "MERGED #$Pr ($($p.url))"; exit 0 }

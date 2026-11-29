@@ -71,6 +71,15 @@ function Test-IgnoredDirty([string]$line) {
     return $false
 }
 
+# Runs a native command (git, gh) and returns its stdout lines, with stderr dropped. Windows
+# PowerShell 5.1 turns any stderr line into a terminating error under $ErrorActionPreference =
+# 'Stop' even with 2>$null (nerd#3: a gh notice or a git LF->CRLF warning crashed the script), so
+# the preference is 'Continue' for the call only. Callers still check $LASTEXITCODE.
+function Invoke-Quiet([scriptblock]$Command) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $Command 2>$null } finally { $ErrorActionPreference = $old }
+}
+
 # A kit prompt file with {{key}} filled from project.json (description, compatNotes, ciSummary).
 # An unknown {{key}} fails closed instead of reaching a model half-filled.
 function Read-ProjectTemplate([string]$Name) {

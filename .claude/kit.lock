@@ -1,8 +1,8 @@
 {
     "kit":  "claude-setup",
-    "commit":  "5e692fc95f03518574751c2819768cae9735284c",
+    "commit":  "67d26ff025b3803277ea5cf01be1b76170ab221e",
     "dirty":  false,
-    "synced":  "2026-11-29T16:41:54Z",
+    "synced":  "2026-11-29T16:52:36Z",
     "files":  [
                   {
                       "path":  ".claude/scripts/agy-gate.ps1",
@@ -58,11 +58,11 @@
                   },
                   {
                       "path":  ".claude/scripts/issue-worktree.ps1",
-                      "sha256":  "FA5D034E36D225EC9E0E62A9107B8205461C3D661022E491061E89DF1C59BA59"
+                      "sha256":  "6CFD5F091EB812657EBBB7FA83041E5C17AFB42995AAA8B7683F4DD3B9A66233"
                   },
                   {
                       "path":  ".claude/scripts/merge-pr.ps1",
-                      "sha256":  "982F6FBBE74CAC7FC06A33EDD2DE1017A8A6432DFDFD003F47C1CC1FE919FB8C"
+                      "sha256":  "30809DD549FF31002C93933A748980AB64448705C84CFC2FF6F4A8CB2B57756E"
                   },
                   {
                       "path":  ".claude/scripts/policy-selfcheck.ps1",
@@ -74,7 +74,7 @@
                   },
                   {
                       "path":  ".claude/scripts/Project.ps1",
-                      "sha256":  "CDD9548819DB70EEA5EA61968A1661C0E5B58BE981F2C9B2681F2EBF48E9E156"
+                      "sha256":  "A1D99D36333501D03B5B9F6771F3A2536BDFE491F4C915816FAD571F99049F7F"
                   },
                   {
                       "path":  ".claude/scripts/review-level.ps1",
@@ -86,7 +86,7 @@
                   },
                   {
                       "path":  ".claude/scripts/verify.ps1",
-                      "sha256":  "FEE36C0EE7D1F7A073711AB6D44D30BFE6FB75FE0FDAD6CA006ABAB8DC7DCD2A"
+                      "sha256":  "D0EABBFEEB92D5689D4452CCD714D8FAD7027D706DE1703D11EDE5D7FCD323EB"
                   },
                   {
                       "path":  ".claude/agents/issue-worker.md",
