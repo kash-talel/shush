@@ -667,8 +667,16 @@ mod tests {
 
     #[test]
     fn memory_scanner_detects_and_verifies_wiping() {
-        // High entropy distinct canary token
-        let canary = b"__CANARY_SECRET_MEM_HYGIENE_TEST_1234567890__";
+        // High entropy distinct canary token, built at runtime from a reversed literal so
+        // the real byte string is in no source file other tests read as text (#239).
+        let canary_owned = zeroize::Zeroizing::new(
+            b"__0987654321_TSET_ENEIGYH_MEM_TERCES_YRANAC__"
+                .iter()
+                .rev()
+                .copied()
+                .collect::<Vec<u8>>(),
+        );
+        let canary: &[u8] = &canary_owned;
         // Initially before allocation, it shouldn't be found
         #[cfg(windows)]
         {
