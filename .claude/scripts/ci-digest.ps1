@@ -139,6 +139,9 @@ try {
     $prompt = 'Read CI_TASK.md in the current directory (it is not part of the repository) and do exactly what it says. Do not edit any file.'
     $r = Invoke-HydrogenAgent -Work $work -Prompt $prompt -Model $Model -TimeoutMinutes $TimeoutMinutes
     if (-not $r.Response) { Out-NoHydrogen $r.Error }
+    # The CI runner's own profile (C:\Users\runneradmin) fills Windows CI logs and is no one's
+    # secret; without this the local-path check below would hold back most answers that quote it.
+    $r.Response = [regex]::Replace([string]$r.Response, '(?i)(?:\b[a-z]:)?[\\/]+users[\\/]+runneradmin(?=[\\/]|\b)', '<runner-home>')
     $safe = Protect-HydrogenAnswer -Work $work -Text $r.Response
     if (-not $safe.Text) { Out-NoHydrogen $safe.Error }
     $text = $safe.Text.Trim()

@@ -9,13 +9,13 @@
 # never posted on GitHub: issue-brief.ps1 shows maintainers' comments as trusted, and this text can
 # be shaped by an untrusted issue body.
 #
-# Usage:  powershell -NoProfile -File .claude/scripts/hydrogen-brief.ps1 -Number <issue> [-TimeoutMinutes 8] [-Refresh]
+# Usage:  powershell -NoProfile -File .claude/scripts/hydrogen-brief.ps1 -Number <issue> [-TimeoutMinutes 6] [-Refresh]
 # Exit:   0 brief printed   7 unavailable (one line saying why; carry on without it)
 # Run it in the foreground with a 10-minute tool timeout: it takes about 2-4 minutes when not cached.
 
 param(
     [Parameter(Mandatory = $true)][int]$Number,
-    [int]$TimeoutMinutes = 8,
+    [int]$TimeoutMinutes = 6,   # leaves room for fetch + snapshot inside the caller's 10-minute tool timeout
     [string]$Model = 'gemini-4-hydrogen-high',
     [switch]$Refresh   # ignore a cached brief
 )
@@ -41,7 +41,9 @@ if (-not $Refresh -and (Test-Path -LiteralPath $cache)) {
     $fresh = (Get-Item -LiteralPath $cache).LastWriteTime -gt (Get-Date).AddDays(-3)
     if ($fresh -and $c -match "^<!-- hydrogen-brief issue=$Number updated=(\S+) head=(\w+) -->\r?\n" -and $Matches[1] -eq $updated) {
         $head = $Matches[2]
-        Write-Output "HYDROGEN BRIEF #$Number ($Model, main $($head.Substring(0,9)), cached). $lead"
+        $now = (& git -C $PSScriptRoot rev-parse --verify --quiet origin/main)
+        $moved = if ($now -and ([string]$now).Trim() -ne $head) { ' Main has moved since this brief: line numbers may be off.' } else { '' }
+        Write-Output "HYDROGEN BRIEF #$Number ($Model, main $($head.Substring(0,9)), cached).$moved $lead"
         Write-Output ''
         Write-Output ($c.Substring($c.IndexOf("`n") + 1))
         exit 0

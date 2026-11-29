@@ -116,11 +116,20 @@ Write-Output "Escapes after a clean first pass (no Opus review): $($escapes.Coun
 # Worker pre-briefs (hydrogen-brief.ps1), rated by the worker in its PR body (issue-worker.md Step 4).
 # Display only: they never feed the decision.
 # No double quotes inside the jq program (Policy.ps1 Get-PrFiles): filter in PowerShell instead.
-$briefs = @(& gh api 'repos/{owner}/{repo}/pulls?state=all&per_page=100' --paginate --jq '.[] | {a: .author_association, b: .body} | @json' 2>$null |
-    Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } |
-    Where-Object { ($trusted -contains [string]$_.a) -and ([string]$_.b -match '<!-- brief-score v1 result=([a-z]+) -->') } |
-    ForEach-Object { $Matches[1] })
-if ($briefs.Count -gt 0) {
+# Best effort under 'Continue': with 'Stop', a gh stderr line (rate limit, network) would end the
+# script here in PowerShell 5.1 and the DECISION line below would never print.
+$briefs = $null
+$ErrorActionPreference = 'Continue'
+try {
+    $briefs = @(& gh api 'repos/{owner}/{repo}/pulls?state=all&per_page=100' --paginate --jq '.[] | {a: .author_association, b: .body} | @json' 2>$null |
+        Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { ($trusted -contains [string]$_.a) -and ([string]$_.b -match '<!-- brief-score v1 result=([a-z]+) -->') } |
+        ForEach-Object { $Matches[1] })
+}
+catch { $briefs = $null }
+$ErrorActionPreference = 'Stop'
+if ($null -eq $briefs) { Write-Output 'Pre-briefs rated by workers: unavailable (cannot list PRs)' }
+elseif ($briefs.Count -gt 0) {
     $bc = { param($r) @($briefs | Where-Object { $_ -eq $r }).Count }
     Write-Output "Pre-briefs rated by workers: $($briefs.Count) (used $(& $bc 'used'), partly $(& $bc 'partly'), misleading $(& $bc 'misleading'), unavailable $(& $bc 'unavailable'))"
 }

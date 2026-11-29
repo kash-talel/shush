@@ -104,13 +104,15 @@ You are in an isolated git worktree. Never `git checkout main`, never touch the 
        (`gh pr edit <PR> --remove-label ai-review`) and run merge-pr again; a new head gets a new
        first pass. Otherwise, or on a second exit 4, add `### Review focus` listing each finding
        and what you concluded, and return `STATUS: REVIEW`. Never remove the label without a fix.
-   - exit 5 → CI failed on GitHub. merge-pr's output ends with a `CI DIGEST`: the key log lines
-     (verbatim) and, under `HYDROGEN`, a Gemini model's cause and fix (leads: check them against
-     the code). Work from the digest; read the full log (`gh run view <id> --log-failed`, piped
-     through `Select-String -Pattern 'error|FAILED|panicked' -Context 0,5`) only if the digest
-     does not explain the failure. A test failing in code your change does not touch is likely
-     flaky (merge-pr already re-ran once): say so in the PR instead of changing that test. Fix,
-     verify, commit, push, run merge-pr again.
+   - exit 5 → CI failed or timed out on GitHub. When checks failed, merge-pr's output usually
+     ends with a `CI DIGEST`: the key log lines (verbatim) and, under `HYDROGEN`, a Gemini model's
+     cause and fix (leads: check them against the code). Work from the digest; read the full log
+     (`gh run view <id> --log-failed`, piped through
+     `Select-String -Pattern 'error|FAILED|panicked' -Context 0,5`) only if there is no digest or
+     it does not explain the failure (a timeout has none: check `gh pr checks <PR>`). A test can
+     break in code you did not touch through callers or shared state, so fix it unless you have
+     confirmed that no path from your change reaches it; only then call it flaky in the PR
+     instead of changing that test. Fix, verify, commit, push, run merge-pr again.
    - exit 6 → main moved: `git fetch origin main; git merge --no-edit origin/main` (keep both sides'
      intent, never drop another runner's work), verify again, `git push origin HEAD`, run merge-pr again.
      Merge, do not rebase: the PR is squashed anyway, and a force-push is refused here.

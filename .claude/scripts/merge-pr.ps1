@@ -94,7 +94,8 @@ while ($true) {
         if ($runIds) {
             $ErrorActionPreference = 'Continue'
             try {
-                $digest = & powershell -NoProfile -File (Join-Path $PSScriptRoot 'ci-digest.ps1') -Pr $Pr -Run ($runIds -join ',') 2>$null
+                [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # ci-digest writes UTF-8
+                $digest =& powershell -NoProfile -File (Join-Path $PSScriptRoot 'ci-digest.ps1') -Pr $Pr -Run ($runIds -join ',') 2>$null
                 if ($digest) { Write-Output ''; $digest | ForEach-Object { Write-Output $_ } }
             } catch { }
         }
