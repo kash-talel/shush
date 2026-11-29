@@ -174,6 +174,77 @@ fn a_valid_bundle_is_staged_and_raises_highest_seen() {
 }
 
 #[test]
+fn a_bundle_reports_its_release_notes_like_an_online_check() {
+    let fx = Fx::new();
+    let mut p = fx.parts("0.3.0");
+    let newer = u32::from(crate::vault::container::FORMAT_VERSION) + 1;
+    let text = String::from_utf8(p.release.clone()).unwrap();
+    p.release = text
+        .replacen(
+            r#""schema":1,"#,
+            &format!(r#""schema":1,"security":true,"vault_format":{newer},"#),
+            1,
+        )
+        .into_bytes();
+    assert_ne!(p.release, text.as_bytes(), "fields were added");
+    p.release_sig = sign(&fx.rel, &p.release);
+    p.freshness = fx.fresh_json(&p.release, "stable", NOW + 3600);
+    p.freshness_sig = sign(&fx.ts, &p.freshness);
+    let path = fx.bundle(&p);
+    let (staged, status) = stage_with_status(
+        &path,
+        &BundleRequest {
+            anchors: &fx.anchors(),
+            installed: "0.2.0",
+            now_unix: NOW,
+            dir: &fx.dir.path().join("updates"),
+            state_dir: &fx.state(),
+        },
+        || {},
+    )
+    .unwrap();
+    assert_eq!(staged.version(), "0.3.0");
+    assert_eq!(
+        status,
+        UpdateStatus::Available {
+            version: "0.3.0".into(),
+            security: true,
+            below_min_supported: false,
+            changes_vault_format: true,
+        }
+    );
+    staged.discard();
+}
+
+#[test]
+fn an_earlier_staging_is_only_dropped_once_the_manifests_verify() {
+    let fx = Fx::new();
+    let try_stage = |path: &Path| {
+        let dropped = std::cell::Cell::new(false);
+        let r = stage_with_status(
+            path,
+            &BundleRequest {
+                anchors: &fx.anchors(),
+                installed: "0.2.0",
+                now_unix: NOW,
+                dir: &fx.dir.path().join("updates"),
+                state_dir: &fx.state(),
+            },
+            || dropped.set(true),
+        );
+        (r.map(|(s, _)| s.discard()).is_ok(), dropped.get())
+    };
+    // Refused for its version, its signature, or as garbage: what was staged stays.
+    assert_eq!(try_stage(&fx.bundle(&fx.parts("0.1.0"))), (false, false));
+    let mut bad = fx.parts("0.3.0");
+    bad.release_sig = sign(&fx.ts, &bad.release);
+    assert_eq!(try_stage(&fx.bundle(&bad)), (false, false));
+    assert_eq!(try_stage(&fx.zip(&[("x", b"y")])), (false, false));
+    // A verified file replaces it.
+    assert_eq!(try_stage(&fx.bundle(&fx.parts("0.3.0"))), (true, true));
+}
+
+#[test]
 fn expired_freshness_is_stale_and_installs_nothing() {
     let fx = Fx::new();
     let path = fx.bundle(&fx.parts("0.3.0"));

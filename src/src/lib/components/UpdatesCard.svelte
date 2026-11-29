@@ -94,6 +94,9 @@
   let fetching = $state(false);
   const downloading = $derived(info?.downloading === true || fetching);
 
+  /** A picked update file is being verified (no network, so not shown as a download). */
+  let checkingFile = $state(false);
+
   /** Offline update (#202): pick a .shushupdate file; it is verified without any network. */
   async function installFromFile() {
     let picked: string | string[] | null;
@@ -109,11 +112,20 @@
     }
     const path = Array.isArray(picked) ? picked[0] : picked;
     if (!path) return;
-    fetching = true;
+    // A different version may be staged next: never leave a prompt open for the old one.
+    confirming = null;
+    checkingFile = true;
     try {
       await run(() => stageUpdateFile(path));
+      // A file refused late (its installer did not match) has also dropped any installer staged
+      // before it: show what is staged now, not a stale "Install and restart". The error stays.
+      if (error) {
+        const shown = error;
+        await refresh();
+        error = shown;
+      }
     } finally {
-      fetching = false;
+      checkingFile = false;
     }
   }
 
@@ -265,7 +277,7 @@
       disabled={!canCheck}
       onclick={() => run(checkForUpdate)}
     >
-      {#if busy && !downloading}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{/if}
+      {#if busy && !downloading && !checkingFile}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{/if}
       Check now
     </button>
     {#if offered && !info?.air_gapped && info?.mode !== "off" && info?.can_self_update}
@@ -290,7 +302,11 @@
         disabled={busy || downloading || installing}
         onclick={installFromFile}
       >
-        <FileUp class="size-3.5" aria-hidden="true" /> Install update from file...
+        {#if checkingFile}
+          <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" /> Checking update file
+        {:else}
+          <FileUp class="size-3.5" aria-hidden="true" /> Install update from file...
+        {/if}
       </button>
     {/if}
     {#if info?.staged && confirming === null && !installing}

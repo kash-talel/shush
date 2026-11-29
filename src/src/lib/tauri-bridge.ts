@@ -679,7 +679,7 @@ export const setUpdateMode = (mode: UpdateMode) => invoke<UpdateInfo>("set_updat
 export const checkForUpdate = () => invoke<UpdateInfo>("check_for_update");
 /** Downloads and verifies `version` (the one the user agreed to). Installs nothing. */
 export const downloadUpdate = (version: string) => invoke<UpdateInfo>("download_update", { version });
-/** Locks the vault, starts the verified installer and quits; shush relaunches locked. */
 /** Verifies an offline `.shushupdate` file (no network) and stages it; installs nothing. */
 export const stageUpdateFile = (path: string) => invoke<UpdateInfo>("stage_update_file", { path });
+/** Locks the vault, starts the verified installer and quits; shush relaunches locked. */
 export const installUpdate = (version: string) => invoke<void>("install_update", { version });

@@ -31,7 +31,7 @@ use std::path::Path;
 
 use zip::ZipArchive;
 
-use super::client::channel_for;
+use super::client::{channel_for, to_status, UpdateStatus};
 use super::install::{
     create_exclusive, fail, load_highest_seen, open_sealed, save_highest_seen, storage_fail, Fail,
     Staged,
@@ -189,6 +189,19 @@ fn verify_manifests(
 /// installer is sealed in `req.dir` and `highest_seen` is raised; on failure nothing is left
 /// behind and `highest_seen` is unchanged.
 pub fn stage(path: &Path, req: &BundleRequest<'_>) -> Result<Staged, Fail> {
+    stage_with_status(path, req, || {}).map(|(staged, _)| staged)
+}
+
+/// As [`stage`], also returning the "update available" status of the staged release (security
+/// flag, `min_supported`, a newer `vault_format`), so the update prompt can warn about it as it
+/// does after an online check (`docs/FORMAT.md`). `release_old` runs once the manifests have
+/// verified, right before `req.dir` is recreated: it drops an installer staged earlier, so a
+/// file refused for its archive, signatures, freshness, channel or version keeps that one.
+pub fn stage_with_status(
+    path: &Path,
+    req: &BundleRequest<'_>,
+    release_old: impl FnOnce(),
+) -> Result<(Staged, UpdateStatus), Fail> {
     let file = File::open(path).map_err(|e| {
         fail(
             "UPDATE_BUNDLE_UNREADABLE",
@@ -219,6 +232,7 @@ pub fn stage(path: &Path, req: &BundleRequest<'_>) -> Result<Staged, Fail> {
     let release_sig = read_text(&mut archive, RELEASE_SIG_NAME)?;
     let freshness_sig = read_text(&mut archive, FRESHNESS_SIG_NAME)?;
     let verified = verify_manifests(req, &release, &release_sig, &freshness, &freshness_sig)?;
+    let status = to_status(Ok(verified.clone()), req.installed);
     let release = verified.release;
 
     // The installer: a fixed name in a fresh private folder, never more than the signed size.
@@ -229,6 +243,7 @@ pub fn stage(path: &Path, req: &BundleRequest<'_>) -> Result<Staged, Fail> {
             return Err(invalid());
         }
     }
+    release_old();
     crate::os::private_dir::create_fresh(req.dir).map_err(|e| storage_fail(&e))?;
     // The version is signed and semver-checked, so it is safe in a file name.
     let dest = req
@@ -295,7 +310,7 @@ pub fn stage(path: &Path, req: &BundleRequest<'_>) -> Result<Staged, Fail> {
         staged.discard();
         return Err(storage_fail(&e));
     }
-    Ok(staged)
+    Ok((staged, status))
 }
 
 #[cfg(test)]

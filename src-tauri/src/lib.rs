@@ -3272,20 +3272,28 @@ fn do_stage_update_file(a: &tauri::AppHandle, path: &str) -> Result<(), CmdError
     })?;
     let (home, _) = vault_home(a)?;
     let dir = update_dir(a)?;
-    if let Some(old) = st.staged.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        old.discard();
-    }
-    let staged = update::bundle::stage(
+    let now = unix_now();
+    let (staged, status) = update::bundle::stage_with_status(
         std::path::Path::new(path),
         &update::bundle::BundleRequest {
             anchors: &update::client::pinned_anchors(),
             installed: env!("CARGO_PKG_VERSION"),
-            now_unix: unix_now(),
+            now_unix: now,
             dir: &dir,
             state_dir: &home,
         },
+        // Only once the file's manifests verified: a wrong or stale file keeps what is staged
+        // (an air-gapped user may have no way to fetch it again). Its folder is recreated next.
+        || {
+            if let Some(old) = st.staged.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                old.discard();
+            }
+        },
     )
     .map_err(from_update_fail)?;
+    // Show the bundle's release like a checked one, so its notes (security, a newer vault
+    // format) reach the update prompt even air-gapped, where no online check ever ran.
+    st.record(status, now);
     *st.staged.lock().unwrap_or_else(|e| e.into_inner()) = Some(staged);
     Ok(())
 }
