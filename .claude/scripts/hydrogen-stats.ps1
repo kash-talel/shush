@@ -6,6 +6,8 @@
 #   <!-- review-score v1 level=high|medium confirmed=.. cr=.. hy=.. own=.. cr_only=.. cr_only_mh=.. hy_only=..
 #        hy_leads=.. hy_rejected=.. hy_missed_high=.. -->              pr-reviewer comment (pr-reviewer.md Step 5)
 #   "Introduced by #<PR>" in an issue body                          a bug traced back to an earlier PR
+#   <!-- brief-score v1 result=used|partly|misleading|unavailable --> in a PR body  worker's rating
+#        of its hydrogen-brief.ps1 pre-brief (display only, not part of the decision)
 #
 # Decision rule, fixed in advance (2026-11-26) so it cannot drift with the data:
 #   DROP to medium only if ALL hold:
@@ -111,5 +113,26 @@ Write-Output "  Hydrogen recall (share of confirmed defects it reported): $(& $p
 Write-Output "  found only by /code-review: $(Sum $all 'cr_only') (medium/high: $(Sum $all 'cr_only_mh')); only by Hydrogen: $(Sum $all 'hy_only'); high defects Hydrogen missed: $(Sum $all 'hy_missed_high')"
 Write-Output "  last $($lastHigh.Count) reviews at high: /code-review-only medium/high defects: $crMh"
 Write-Output "Escapes after a clean first pass (no Opus review): $($escapes.Count)$(if ($escapes.Count) { ': ' + (($escapes | ForEach-Object { "#$($_.issue) from PR #$($_.pr) [$($_.sev)]" }) -join '; ') })"
+# Worker pre-briefs (hydrogen-brief.ps1), rated by the worker in its PR body (issue-worker.md Step 4).
+# Display only: they never feed the decision.
+# No double quotes inside the jq program (Policy.ps1 Get-PrFiles): filter in PowerShell instead.
+# Best effort under 'Continue': with 'Stop', a gh stderr line (rate limit, network) would end the
+# script here in PowerShell 5.1 and the DECISION line below would never print.
+$briefs = $null
+$ErrorActionPreference = 'Continue'
+try {
+    $briefs = @(& gh api 'repos/{owner}/{repo}/pulls?state=all&per_page=100' --paginate --jq '.[] | {a: .author_association, b: .body} | @json' 2>$null |
+        Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { ($trusted -contains [string]$_.a) -and ([string]$_.b -match '<!-- brief-score v1 result=([a-z]+) -->') } |
+        ForEach-Object { $Matches[1] })
+}
+catch { $briefs = $null }
+$ErrorActionPreference = 'Stop'
+if ($null -eq $briefs) { Write-Output 'Pre-briefs rated by workers: unavailable (cannot list PRs)' }
+elseif ($briefs.Count -gt 0) {
+    $bc = { param($r) @($briefs | Where-Object { $_ -eq $r }).Count }
+    Write-Output "Pre-briefs rated by workers: $($briefs.Count) (used $(& $bc 'used'), partly $(& $bc 'partly'), misleading $(& $bc 'misleading'), unavailable $(& $bc 'unavailable'))"
+}
+else { Write-Output 'Pre-briefs rated by workers: none yet' }
 if ($verdict -eq 'DROP') { Write-Output 'DECISION: DROP: eligible (not high-risk) reviews may run /code-review medium; review-level.ps1 applies it, with 1-in-4 spot checks at high.' }
 else { Write-Output "DECISION: $verdict" }

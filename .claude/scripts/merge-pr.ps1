@@ -13,7 +13,9 @@
 #         -Reviewed: only the pr-reviewer agent passes this, after its APPROVE verdict.
 # Exit:   0 merged (or already merged)   4 needs review (labelled ai-review, not merged: sensitive
 #         paths or a first-pass finding)
-#         5 CI failed or timed out       6 conflicts with main (rebase, verify, push, rerun)
+#         5 CI failed or timed out (a failed run is followed by a ci-digest.ps1 digest: key log
+#           lines, then Hydrogen's cause/fix leads; adds up to ~10 minutes)
+#         6 conflicts with main (rebase, verify, push, rerun)
 #         1 other error
 # Output is a few lines on purpose: CI polling never reaches the agent's context.
 
@@ -84,10 +86,19 @@ while ($true) {
             continue
         }
         Write-Output "CI FAILED #${Pr}: $(($failed | ForEach-Object { $_.name }) -join ', ')$(if ($rerun) { ' (also after one re-run)' })"
-        foreach ($f in $failed) {
-            if ([string]$f.link -match '/runs/(\d+)') { Write-Output "  see: gh run view $($Matches[1]) --log-failed" }
-        }
+        $runIds = @(foreach ($f in $failed) { if ([string]$f.link -match '/runs/(\d+)') { $Matches[1] } }) | Select-Object -Unique
+        foreach ($id in $runIds) { Write-Output "  full log: gh run view $id --log-failed" }
         Stop-FirstPass
+        # Digest (key log lines + Hydrogen's cause/fix leads), so the agent need not read the full log.
+        # Best effort: it never changes the exit code.
+        if ($runIds) {
+            $ErrorActionPreference = 'Continue'
+            try {
+                [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # ci-digest writes UTF-8
+                $digest =& powershell -NoProfile -File (Join-Path $PSScriptRoot 'ci-digest.ps1') -Pr $Pr -Run ($runIds -join ',') 2>$null
+                if ($digest) { Write-Output ''; $digest | ForEach-Object { Write-Output $_ } }
+            } catch { }
+        }
         exit 5
     }
     if ($checks.Count -eq 0 -and ((Get-Date) - $start).TotalMinutes -gt 5) {
