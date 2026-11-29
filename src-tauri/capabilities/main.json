@@ -62,6 +62,7 @@
     "allow-delete-attachment",
     "allow-duress-status",
     "allow-set-duress-password",
+    "allow-verify-keyfile-backup",
     "allow-vault-in-sync-folder",
     "allow-clear-duress-password",
     "allow-bridge-state",

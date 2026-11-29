@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{
     derive_master_key, kdf, CipherSuite, CryptoError, KdfParams, KeyfileDigest, SecretBytes,
-    VaultKeys,
+    SecretKey, VaultKeys,
 };
 use container::{FileKind, Header, FORMAT_VERSION, HEADER_LEN};
 pub use models::VaultData;
@@ -207,6 +207,22 @@ impl std::fmt::Debug for OpenVault {
             .field("items", &self.data.items.len())
             .finish_non_exhaustive()
     }
+}
+
+/// Runs the unlock derivation for a keyfile-backup check (issue #220) against
+/// a header from [`OpenVault::keyfile_check_header`]. Slow (Argon2id), so call
+/// it outside the vault-state lock; the key is wiped on drop.
+pub fn derive_keyfile_check(
+    header: &Header,
+    password: &[u8],
+    keyfile: &KeyfileDigest,
+) -> Result<SecretKey, VaultError> {
+    Ok(derive_master_key(
+        password,
+        Some(keyfile),
+        &header.salt,
+        &header.kdf,
+    )?)
 }
 
 impl OpenVault {
@@ -495,6 +511,42 @@ impl OpenVault {
     /// it knows: the decoy cannot tell that it is one.
     pub fn duress_enabled(&self) -> bool {
         self.data.settings.duress_pin_enabled
+    }
+
+    /// Whether `password` plus `keyfile` derive the keys of the slot that is
+    /// open right now (issue #220). Runs the normal unlock derivation and
+    /// compares only against this session's own keys, so a duress session can
+    /// never match the real slot. Nothing is kept: the derived key is wiped on
+    /// drop. A mistyped password also gives `false`, so callers must not read
+    /// a mismatch as proof that the keyfile copy is bad.
+    pub fn verify_keyfile(
+        &self,
+        password: &[u8],
+        keyfile: &KeyfileDigest,
+    ) -> Result<bool, VaultError> {
+        let header = self.keyfile_check_header()?;
+        let master = derive_keyfile_check(&header, password, keyfile)?;
+        Ok(self.keyfile_check_matches(&header, &master))
+    }
+
+    /// The header to derive against for [`Self::verify_keyfile`], so the
+    /// caller can run the slow KDF without holding the vault-state lock.
+    pub fn keyfile_check_header(&self) -> Result<Header, VaultError> {
+        if !self.header.keyfile_required {
+            return Err(VaultError::KeyfileNotExpected);
+        }
+        Ok(self.header.clone())
+    }
+
+    /// Whether `master` (derived from `header`) opens this session's slot.
+    /// `false` if the session's header changed since `header` was taken.
+    pub fn keyfile_check_matches(&self, header: &Header, master: &SecretKey) -> bool {
+        if *header != self.header {
+            return false;
+        }
+        VaultKeys::derive(master)
+            .canary_key()
+            .ct_eq(self.keys.canary_key())
     }
 
     /// Seals a new, empty decoy vault into the other slot under a duress
@@ -1211,6 +1263,37 @@ mod tests {
         v.set_duress(&path, b"pw", b"duress", Some(&kf)).unwrap();
         let bytes = read_vault_file(&path).unwrap();
         assert!(OpenVault::unlock(&bytes, b"duress", Some(&kf)).is_ok());
+    }
+
+    #[test]
+    fn verify_keyfile_matches_only_the_right_copy_and_password() {
+        let kf = keyfile::digest_bytes(b"usb").unwrap();
+        let bad = keyfile::digest_bytes(b"usb!").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let v = create_vault_file(&path, b"pw", Some(&kf), FAST).unwrap();
+        assert_eq!(v.verify_keyfile(b"pw", &kf), Ok(true));
+        assert_eq!(v.verify_keyfile(b"pw", &bad), Ok(false));
+        assert_eq!(v.verify_keyfile(b"wrong", &kf), Ok(false));
+        let plain = create_vault_file(&dir.path().join("p.shush"), b"pw", None, FAST).unwrap();
+        assert_eq!(
+            plain.verify_keyfile(b"pw", &kf),
+            Err(VaultError::KeyfileNotExpected)
+        );
+    }
+
+    #[test]
+    fn duress_session_cannot_verify_against_the_real_slot() {
+        let kf = keyfile::digest_bytes(b"usb").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let mut real = create_vault_file(&path, b"real pw", Some(&kf), FAST).unwrap();
+        real.set_duress(&path, b"real pw", b"duress pw", Some(&kf))
+            .unwrap();
+        let bytes = read_vault_file(&path).unwrap();
+        let decoy = OpenVault::unlock(&bytes, b"duress pw", Some(&kf)).unwrap();
+        assert_eq!(decoy.verify_keyfile(b"real pw", &kf), Ok(false));
+        assert_eq!(decoy.verify_keyfile(b"duress pw", &kf), Ok(true));
     }
 
     #[test]
