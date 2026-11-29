@@ -4551,9 +4551,10 @@ mod tests {
         // appears in no source file and no binary section. Other tests read the .rs sources
         // as text (permissions and network-gate checks); a verbatim literal left those copies
         // in freed heap, and this process-wide scan then counted them (#239, #223). The test
-        // owns its copy and wipes it on drop.
+        // owns its copy and wipes it on drop. black_box keeps an optimized build from folding
+        // the reversal back into a constant.
         let canary = zeroize::Zeroizing::new(
-            b"__66778899_TSET_TERCES_PM_YRANAC__"
+            std::hint::black_box(b"__66778899_TSET_TERCES_PM_YRANAC__")
                 .iter()
                 .rev()
                 .copied()
