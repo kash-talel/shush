@@ -529,6 +529,9 @@ export const setDuressPassword = (
   password: string,
   keyfilePath: string | null,
 ) => invokeWithSecrets<void>("set_duress_password", { keyfilePath }, [currentPassword, password]);
+/** True when the password and the keyfile copy open the currently unlocked slot (issue #220). */
+export const verifyKeyfileBackup = (password: string, keyfilePath: string) =>
+  invokeWithSecrets<boolean>("verify_keyfile_backup", { keyfilePath }, [password]);
 /** Whether the vault file lies in a known cloud-sync folder (version history risk). */
 export const vaultInSyncFolder = () => invoke<boolean>("vault_in_sync_folder");
 /** Destroys the decoy vault. */

@@ -1505,6 +1505,33 @@ async fn set_duress_password(
     .await
 }
 
+/// Checks a backup copy of the keyfile (issue #220): re-derives with the
+/// re-entered password and the picked file against the slot that is unlocked
+/// right now, and returns only whether it matches. Nothing is stored.
+#[tauri::command]
+async fn verify_keyfile_backup(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<bool, CmdError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Meta {
+        keyfile_path: String,
+    }
+    let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 1)?;
+    let password = secrets.pop().expect("one secret");
+    blocking(move || {
+        // Locked check first, so a locked vault never reads the file.
+        app.state::<VaultState>().with(|_| ()).ok_or_else(locked)?;
+        let digest =
+            crypto::keyfile::digest_file(Path::new(&meta.keyfile_path)).map_err(keyfile_error)?;
+        app.state::<VaultState>()
+            .with(|u| Ok(u.vault.verify_keyfile(password.as_slice(), &digest)?))
+            .unwrap_or_else(|| Err(locked()))
+    })
+    .await
+}
+
 /// Destroys the decoy vault (its slot becomes random bytes again).
 #[tauri::command]
 async fn clear_duress_password(app: tauri::AppHandle) -> Result<(), CmdError> {
@@ -3972,6 +3999,7 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             delete_attachment,
             duress_status,
             set_duress_password,
+            verify_keyfile_backup,
             vault_in_sync_folder,
             clear_duress_password,
             bridge_state,

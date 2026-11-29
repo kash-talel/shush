@@ -58,6 +58,7 @@ const COMMANDS: &[&str] = &[
     "delete_attachment",
     "duress_status",
     "set_duress_password",
+    "verify_keyfile_backup",
     "vault_in_sync_folder",
     "clear_duress_password",
     "bridge_state",

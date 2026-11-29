@@ -5,6 +5,7 @@
   import KeyfileAttach from "./KeyfileAttach.svelte";
   import CsvImport from "./CsvImport.svelte";
   import DuressCard from "./DuressCard.svelte";
+  import KeyfileVerifyCard from "./KeyfileVerifyCard.svelte";
   import HelloCard from "./HelloCard.svelte";
   import BrowserCard from "./BrowserCard.svelte";
   import NetworkCard from "./NetworkCard.svelte";
@@ -317,6 +318,8 @@
       <HelloCard />
       <DuressCard />
     {/if}
+
+    <KeyfileVerifyCard />
 
     <BrowserCard onchanged={onimported} />
 
