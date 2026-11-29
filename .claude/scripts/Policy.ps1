@@ -24,7 +24,7 @@
 # remove: the review gate itself, CI and the project config are always sensitive and high-risk,
 # so a PR can never weaken the gate without the pr-reviewer seeing it at full depth.
 $KitFloorSensitive = @('.github/', '.claude/', '.agents/', 'CLAUDE.md', 'AGENTS.md', 'GEMINI.md')
-$KitFloorHighRisk = @('.github/', '.claude/scripts/', '.claude/agents/', '.claude/skills/issue/', '.claude/settings', '.claude/project.json')
+$KitFloorHighRisk = @('.github/', '.claude/scripts/', '.claude/agents/', '.claude/skills/issue/', '.claude/settings', '.claude/project.json', '.claude/project-rules.md', '.claude/kit.lock', '.claude/commands/')
 
 function Join-Unique([object[]]$a, [object[]]$b) { return @(@($a) + @($b) | Where-Object { $_ } | ForEach-Object { [string]$_ } | Select-Object -Unique) }
 
@@ -107,7 +107,7 @@ function Get-Route($issue) {
         ($labels -contains 'docs') -or ($labels -contains 'documentation') -or ($labels -contains 'spec-inconsistency')
     $domain = @($labels | Where-Object { $docsOnly -notcontains $_ })
     if ($docsSignal -and $domain.Count -eq 0 -and -not $high) {
-        return @{ model = [string]$Project.models.docs; runner = 'agy'; target = 'gemini-4-hydrogen-high'; reason = 'docs/spec prose only' }
+        return @{ model = [string]$Project.models.docs; runner = 'agy'; target = [string]$Project.models.docsTarget; reason = 'docs/spec prose only' }
     }
     return $sonnet + @{ reason = 'code, UI or tests' }
 }

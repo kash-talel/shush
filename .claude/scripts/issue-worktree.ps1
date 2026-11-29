@@ -296,6 +296,22 @@ function Unlock-AgentWorktree([string]$wt, [bool]$OnlyIfStale) {
     return $true
 }
 
+# Every reparse point (junction or symlink) under $wt, found without following any of them.
+function Get-WorktreeLinks([string]$wt) {
+    $found = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Generic.Stack[string]
+    $stack.Push($wt)
+    while ($stack.Count) {
+        $dir = $stack.Pop()
+        try { $subs = [IO.Directory]::GetDirectories($dir) } catch { continue }
+        foreach ($d in $subs) {
+            $attr = [IO.File]::GetAttributes($d)
+            if ($attr -band [IO.FileAttributes]::ReparsePoint) { $found.Add($d) } else { $stack.Push($d) }
+        }
+    }
+    return $found
+}
+
 function Remove-Worktree([string]$wt, [bool]$StaleLockOnly = $false) {
     if ($wt -ieq $main) { throw 'refusing to remove the main checkout' }
     if (Test-Path -LiteralPath $wt) {
@@ -306,7 +322,11 @@ function Remove-Worktree([string]$wt, [bool]$StaleLockOnly = $false) {
             if (Test-Link $tLink) { $slot = Get-Full ((Get-Item -LiteralPath $tLink -Force).Target | Select-Object -First 1) }
         }
         Stop-WorktreeProcesses $wt $slot
+        # Unlink EVERY junction/symlink in the worktree, not only the configured ones: the config
+        # may have changed since -Link ran, and git would delete through a link it does not see
+        # as one (#305 in shush). The walk never descends into a reparse point.
         foreach ($rel in $Junctions) { Remove-Link (Join-Path $wt $rel) }
+        foreach ($l in @(Get-WorktreeLinks $wt)) { Remove-Link $l }
         $removed = $false
         for ($try = 1; $try -le 4 -and -not $removed; $try++) {
             if ((Invoke-Native { git -C $main worktree remove --force $wt }) -eq 0) { $removed = $true; break }

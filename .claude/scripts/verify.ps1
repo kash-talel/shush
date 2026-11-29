@@ -15,7 +15,7 @@
 #     "quickTest": { "cmd": "cargo test -q {filter}", "filter": "rust-test" }
 #   }
 # filter: what to print on failure. "head" (first 80 lines), "clippy", "rust-test",
-#         "regex:<pattern>" (matching lines). Anything else, or no match: the last 60 lines.
+#         "regex:<pattern>" (matching lines), "context:<n>:<pattern>" (matches plus n lines after). Anything else, or no match: the last 60 lines.
 
 param([switch]$Full, [string]$Test = '')
 
@@ -56,6 +56,7 @@ function Select-Excerpt([string]$filter, [string[]]$o) {
             if ($i -ge 0) { return $o[$i..($o.Count - 1)] }
             return $o | Where-Object { $_ -match '^error|FAILED|panicked' }
         }
+        '^context:(\d+):(.+)$' { $n = [int]$Matches[1]; $rx = $Matches[2]; return $o | Select-String -Pattern $rx -Context 0, $n | ForEach-Object { $_.ToString() } }
         '^regex:(.+)$' { $rx = $Matches[1]; return $o | Where-Object { $_ -match $rx } }
     }
     return @()

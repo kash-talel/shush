@@ -1,8 +1,8 @@
 {
     "kit":  "claude-setup",
-    "commit":  "1500794a8f46803746bf74a3dd12cdc23f46ec4a",
+    "commit":  "5e692fc95f03518574751c2819768cae9735284c",
     "dirty":  false,
-    "synced":  "2026-11-29T16:26:06Z",
+    "synced":  "2026-11-29T16:41:54Z",
     "files":  [
                   {
                       "path":  ".claude/scripts/agy-gate.ps1",
@@ -58,7 +58,7 @@
                   },
                   {
                       "path":  ".claude/scripts/issue-worktree.ps1",
-                      "sha256":  "4FC781513575E0DDA7C02BD694A021861F17E77D62B8D6BC6CD9183AA692ACB0"
+                      "sha256":  "FA5D034E36D225EC9E0E62A9107B8205461C3D661022E491061E89DF1C59BA59"
                   },
                   {
                       "path":  ".claude/scripts/merge-pr.ps1",
@@ -66,15 +66,15 @@
                   },
                   {
                       "path":  ".claude/scripts/policy-selfcheck.ps1",
-                      "sha256":  "F369DF30B4E680F90FAB12A2D713F19681E133DFEF08A51D281740030520B942"
+                      "sha256":  "301091964A474C5DC784921994E365E63CB48948E328864DF5578B1FDDD46F55"
                   },
                   {
                       "path":  ".claude/scripts/Policy.ps1",
-                      "sha256":  "EAAAB5463ACCABD5B5C83758F6624890B9065F336C477817CF7C7001DFE1719D"
+                      "sha256":  "848768CF3A4657437C01C93E226946D77DED3B94FFFA62F62D53D82BD2E630F0"
                   },
                   {
                       "path":  ".claude/scripts/Project.ps1",
-                      "sha256":  "3BF5C5380D0C7CB9D77888DCA93FB45E534C1025CA7C40E9B0959DFD15683CD1"
+                      "sha256":  "CDD9548819DB70EEA5EA61968A1661C0E5B58BE981F2C9B2681F2EBF48E9E156"
                   },
                   {
                       "path":  ".claude/scripts/review-level.ps1",
@@ -86,7 +86,7 @@
                   },
                   {
                       "path":  ".claude/scripts/verify.ps1",
-                      "sha256":  "85607D6A524D7376495DDCC6D33DF2FB0E224180BB4EFA09B8A7CF6684E82B17"
+                      "sha256":  "FEE36C0EE7D1F7A073711AB6D44D30BFE6FB75FE0FDAD6CA006ABAB8DC7DCD2A"
                   },
                   {
                       "path":  ".claude/agents/issue-worker.md",
