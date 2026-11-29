@@ -38,3 +38,11 @@ WebView2 CDP flag, and a scratch `SHUSH_VAULT_PATH`. If an issue changes `src/pa
   (temp + rename); nothing can lose or corrupt the vault or lock the owner out.
 - **Concurrency**: no races on the vault file, the clipboard, or the browser-bridge pipe.
 - **Browser bridge / native host**: callers are verified before any secret leaves the process.
+
+## Recorded review decisions
+- `src-tauri/src/lib.rs` and `main.rs` are deliberately NOT in `review.sensitivePrefixes`, though
+  they hold most `#[tauri::command]` handlers (including the unlock commands and the Windows Hello
+  `evict(...)` calls): listing them would send almost every code PR to the pr-reviewer. The
+  first-pass review and CI cover them; an issue that changes those calls should carry a review
+  label (`crypto` / `memory-hygiene`). `selfcheck.mustBeRoutine` pins this; changing the decision
+  means updating both. Revisit if it proves too weak.

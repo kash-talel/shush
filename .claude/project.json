@@ -140,7 +140,8 @@
                                             ".claude/scripts/",
                                             ".claude/agents/",
                                             ".claude/skills/issue/",
-                                            ".claude/settings"
+                                            ".claude/settings",
+                                            ".claude/project-rules.md"
                                         ],
                    "spotCheckOneIn":  4
                },

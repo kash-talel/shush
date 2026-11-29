@@ -11,7 +11,7 @@ This project operates with a split-model workflow between **Claude Code** and **
 - **Antigravity CLI (Gemini 4 Hydrogen)**: Prose only: documentation and spec reconciliation in Markdown files. AGY opens a PR and never merges; Claude's `/issue` dispatcher merges it after `.claude/scripts/agy-gate.ps1` confirms it only touches allowed docs.
 
 > **Source of Truth for Routing:**
-> Routing is computed from each issue's labels and title by `.claude/scripts/route-issue.ps1` (rules in `.claude/scripts/Policy.ps1`). Only Claude's `/issue` dispatcher starts AGY, inside a worktree it created, on an issue whose route is `runner: agy`.
+> Routing is computed from each issue's labels and title by `.claude/scripts/route-issue.ps1` (logic in `.claude/scripts/Policy.ps1`, lists in `.claude/project.json`). Only Claude's `/issue` dispatcher starts AGY, inside a worktree it created, on an issue whose route is `runner: agy`.
 
 ---
 
