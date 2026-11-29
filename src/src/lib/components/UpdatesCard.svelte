@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { Download, LoaderCircle, RefreshCw, TriangleAlert } from "@lucide/svelte";
+  import { FileUp, Download, LoaderCircle, RefreshCw, TriangleAlert } from "@lucide/svelte";
+  import { open } from "@tauri-apps/plugin-dialog";
   import {
     checkForUpdate,
     downloadUpdate,
     installUpdate,
     NETWORK_CHANGED_EVENT,
     setUpdateMode,
+    stageUpdateFile,
     toCmdError,
     updateStatus,
     type CmdError,
@@ -91,6 +93,29 @@
   );
   let fetching = $state(false);
   const downloading = $derived(info?.downloading === true || fetching);
+
+  /** Offline update (#202): pick a .shushupdate file; it is verified without any network. */
+  async function installFromFile() {
+    let picked: string | string[] | null;
+    try {
+      picked = await open({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "shush update", extensions: ["shushupdate"] }],
+      });
+    } catch (e) {
+      error = toCmdError(e);
+      return;
+    }
+    const path = Array.isArray(picked) ? picked[0] : picked;
+    if (!path) return;
+    fetching = true;
+    try {
+      await run(() => stageUpdateFile(path));
+    } finally {
+      fetching = false;
+    }
+  }
 
   async function download(version: string) {
     fetching = true;
@@ -197,6 +222,13 @@
     </div>
   {/if}
 
+  {#if info?.can_self_update}
+    <p class="text-xs leading-5 text-zinc-400">
+      No network? "Install update from file..." checks an update file you got elsewhere against the
+      same signatures and rules, with no connection. Update files stop being valid 14 days after they are made.
+    </p>
+  {/if}
+
   {#if installing}
     <p class="text-xs text-zinc-300" role="status">Installing. shush will close and reopen locked.</p>
   {:else if info?.staged && confirming === info.staged}
@@ -249,6 +281,16 @@
         {:else}
           <Download class="size-3.5" aria-hidden="true" /> Download {version}
         {/if}
+      </button>
+    {/if}
+    {#if info?.can_self_update}
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded border border-hairline px-3 py-1.5 text-xs text-zinc-200 hover:bg-white/5 disabled:opacity-50"
+        disabled={busy || downloading || installing}
+        onclick={installFromFile}
+      >
+        <FileUp class="size-3.5" aria-hidden="true" /> Install update from file...
       </button>
     {/if}
     {#if info?.staged && confirming === null && !installing}

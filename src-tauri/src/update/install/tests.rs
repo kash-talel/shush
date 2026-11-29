@@ -505,7 +505,7 @@ fn sealed_installer_can_still_be_launched() {
         file: open_sealed(&path).unwrap(),
         path,
         release,
-        sig: String::new(),
+        sig: None,
     };
     let status = s.launch_with(&["/c", "exit", "7"]).unwrap().wait().unwrap();
     assert_eq!(status.code(), Some(7));
