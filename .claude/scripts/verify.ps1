@@ -33,8 +33,11 @@ if ($v.env) {
 
 function Get-ChangedPaths {
     $a = @(Invoke-Quiet { git diff --name-only origin/main...HEAD })
+    if ($LASTEXITCODE -ne 0) { $a += '<git-failed>' }   # fail closed: no docs-only skip
     $b = @(Invoke-Quiet { git diff --name-only HEAD })
+    if ($LASTEXITCODE -ne 0) { $b += '<git-failed>' }   # fail closed: no docs-only skip
     $c = @(Invoke-Quiet { git ls-files --others --exclude-standard })
+    if ($LASTEXITCODE -ne 0) { $c += '<git-failed>' }   # fail closed: no docs-only skip
     return @($a + $b + $c | Where-Object { $_ } | Select-Object -Unique)
 }
 

@@ -67,7 +67,7 @@ function Stop-FirstPass {
 # --- wait for required checks, quietly ---
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
 $start = Get-Date
-$rerun = $false
+$rerun = $false; $rerunTried = $false
 while ($true) {
     $json = Invoke-Quiet { gh pr checks $Pr --required --json name,bucket,link }
     $checks = @()
@@ -81,9 +81,10 @@ while ($true) {
         # tests). Use * for non-ASCII characters: this file has no BOM, so PowerShell 5.1 misreads them.
         $retryJob = [string]$Project.ciRetryJob
         $ci = if ($retryJob) { $failed | Where-Object { $_.name -like $retryJob } | Select-Object -First 1 }
-        if (-not $rerun -and $ci -and ($failed.Count -eq 1) -and ([string]$ci.link -match '/runs/(\d+)')) {
+        if (-not $rerunTried -and $ci -and ($failed.Count -eq 1) -and ([string]$ci.link -match '/runs/(\d+)')) {
             $runId = $Matches[1]; Invoke-Quiet { gh run rerun $runId --failed } | Out-Null
-            $rerun = $true
+            $rerunTried = $true; $rerun = ($LASTEXITCODE -eq 0)
+            if (-not $rerun) { Write-Output "WARN: gh run rerun $runId failed (exit $LASTEXITCODE); not retried"; continue }
             Start-Sleep -Seconds 30
             continue
         }

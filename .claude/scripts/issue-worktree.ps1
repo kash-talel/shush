@@ -364,11 +364,13 @@ if ($Prune) {
         if ((Split-Path $wt -Leaf) -notmatch '^(agent-|issue-)') { continue }
         if (-not (Test-Path -LiteralPath $wt)) { continue }
         $gitDir = (Invoke-Quiet { git -C $wt rev-parse --absolute-git-dir })
+        if ($LASTEXITCODE -ne 0 -or -not "$gitDir".Trim()) { $kept++; continue }   # fail closed: keep what git cannot read
         $stamp = @('logs\HEAD', 'HEAD') | ForEach-Object { Join-Path "$gitDir".Trim() $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
         if ($stamp -and ((Get-Date) - (Get-Item -LiteralPath $stamp).LastWriteTime).TotalHours -lt 2) { $kept++; continue }
         $dirty = @(Invoke-Quiet { git --no-optional-locks -C $wt status --porcelain --untracked-files=normal } | Where-Object { -not (Test-IgnoredDirty $_) })
-        if ($dirty.Count -gt 0) { $kept++; continue }
+        if ($LASTEXITCODE -ne 0 -or $dirty.Count -gt 0) { $kept++; continue }
         $unpushed = @(Invoke-Quiet { git -C $wt log HEAD --not --remotes --oneline })
+        if ($LASTEXITCODE -ne 0) { $kept++; continue }
         $safe = $unpushed.Count -eq 0
         if (-not $safe) {
             $sha = (& git -C $wt rev-parse HEAD).Trim()
