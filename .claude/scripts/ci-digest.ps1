@@ -43,7 +43,9 @@ $keep = @(
     @{ rx = '^\S+\.(svelte|ts|js):\d+:\d+'; after = 2 }            # svelte-check / tsc locations
     @{ rx = '(?i)^\s*(Error|ERROR)\b[: ]'; after = 2 }
     @{ rx = '^npm (ERR!|error)'; after = 1 }
-    @{ rx = '^\s*(FAIL|×|✗) '; after = 3 }              # vitest (ASCII only: no BOM)
+    # vitest's FAIL / multiplication-sign / ballot-x markers, written as char codes: this file has no
+    # BOM, so PowerShell 5.1 would misread the literal characters and never match them.
+    @{ rx = "^\s*(FAIL|$([char]0x00D7)|$([char]0x2717)) "; after = 3 }
     @{ rx = '^##\[error\]'; after = 0 }
 )
 
