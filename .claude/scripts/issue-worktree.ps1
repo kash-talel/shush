@@ -303,9 +303,14 @@ function Get-WorktreeLinks([string]$wt) {
     $stack.Push($wt)
     while ($stack.Count) {
         $dir = $stack.Pop()
-        try { $subs = [IO.Directory]::GetDirectories($dir) } catch { continue }
+        # Fail closed: a folder that cannot be listed may hide a link git would delete through.
+        # Only a folder that vanished mid-walk is skipped.
+        try { $subs = [IO.Directory]::GetDirectories($dir) }
+        catch [IO.DirectoryNotFoundException] { continue }
+        catch { throw "cannot scan $dir for links, refusing to remove the worktree: $($_.Exception.Message)" }
         foreach ($d in $subs) {
-            $attr = [IO.File]::GetAttributes($d)
+            try { $attr = [IO.File]::GetAttributes($d) }
+            catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
             if ($attr -band [IO.FileAttributes]::ReparsePoint) { $found.Add($d) } else { $stack.Push($d) }
         }
     }

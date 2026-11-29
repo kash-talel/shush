@@ -56,7 +56,7 @@ function Select-Excerpt([string]$filter, [string[]]$o) {
             if ($i -ge 0) { return $o[$i..($o.Count - 1)] }
             return $o | Where-Object { $_ -match '^error|FAILED|panicked' }
         }
-        '^context:(\d+):(.+)$' { $n = [int]$Matches[1]; $rx = $Matches[2]; return $o | Select-String -Pattern $rx -Context 0, $n | ForEach-Object { $_.ToString() } }
+        '^context:(\d+):(.+)$' { $n = [int]$Matches[1]; $rx = $Matches[2]; return $o | Select-String -Pattern $rx -Context 0, $n | ForEach-Object { $_.ToString() -split "`r?`n" } }
         '^regex:(.+)$' { $rx = $Matches[1]; return $o | Where-Object { $_ -match $rx } }
     }
     return @()
