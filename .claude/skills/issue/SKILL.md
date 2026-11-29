@@ -53,7 +53,9 @@ with the Write tool to `<scratchpad>\worker-<number>.txt`. `STATUS: REVIEW` → 
 3. Wait for the notification; never poll. Save the output's report lines to `<scratchpad>\worker-<number>.txt`
    (no `STATUS:` line → write `STATUS: FAILED` plus the last lines of output).
 4. PR = the `PR:` line, or `gh pr list --state open --json number,headRefName --jq '.[] | select(.headRefName | startswith("fix/issue-<number>-")) | .number'`.
-   If there is one: `powershell -NoProfile -File .claude/scripts/agy-gate.ps1 -Pr <pr>` (add `-Review` when merge is `review`).
+   If there is one: `powershell -NoProfile -File .claude/scripts/agy-gate.ps1 -Pr <pr>` (add `-Review` when merge is `review`),
+   with `run_in_background: true` (it calls merge-pr, which waits up to 30 minutes for CI, past the
+   10-minute foreground limit); wait for the notification, never poll, and act on its exit code.
    Exit 0 merged → Step 4. Exit 4 → Step 3. Anything else → Step 4 (the script already commented/closed).
    Never merge an AGY PR any other way.
 
