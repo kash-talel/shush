@@ -60,7 +60,8 @@ lockapp() {
 
 unlockwith() {
   local pw="$1"
-  $D click "#unseal" >/dev/null
+  # Clicking the open case reseals it, so only click when it is still sealed.
+  [ "$($D eval "document.querySelector('#unseal')?.getAttribute('aria-expanded') === 'false'")" = "true" ] && $D click "#unseal" >/dev/null
   $D fill "#master-password" "$pw" >/dev/null
   $D click "button[type=submit]" >/dev/null
   waitfor "document.querySelector('nav[aria-label=\"Vault sections\"]') || document.querySelector('#unlock-feedback p')" 30000
