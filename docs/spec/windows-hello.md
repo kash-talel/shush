@@ -29,7 +29,8 @@ Windows 10 1507), called from Rust through the `windows` crate:
   once, when the user turns Hello on, and prompts for Hello.
 - `OpenAsync("shush-hello")` + `KeyCredential::RequestSignAsync(challenge)` prompts for Hello
   (fingerprint, face or PIN) and returns an RSASSA-PKCS1-v1_5 / SHA-256 signature.
-- `DeleteAsync("shush-hello")` when the user turns Hello off.
+- `DeleteAsync("shush-hello")` is not called when the user turns Hello off: every vault shares
+  the key pair, so it is kept (section 7).
 
 No CNG key-storage-provider calls, no DPAPI, no `NCRYPT_UI_POLICY`.
 
