@@ -214,10 +214,10 @@
         {shudder}
         color={vault.color}
         size="clamp(128px, 29vh, 212px)"
-        label={unsealed ? "Vault case (open)" : `Unseal the vault${vault.name && !vault.hide_names ? ` ${vault.name}` : ""}`}
+        label={unsealed ? "Reseal vault case and choose another vault" : `Unseal the vault${vault.name && !vault.hide_names ? ` ${vault.name}` : ""}`}
         expanded={unsealed}
         controls="unlock-form"
-        onclick={unsealed ? () => passwordInput?.focus() : unseal}
+        onclick={unsealed ? reseal : unseal}
         onshudderend={() => (shudder = false)}
       />
     </div>
