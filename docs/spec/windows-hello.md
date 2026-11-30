@@ -26,10 +26,13 @@ Windows 10 1507), called from Rust through the `windows` crate:
 - `IsSupportedAsync()` gates the feature. If it is false, the setting is hidden.
 - `RequestCreateAsync("shush-hello", KeyCredentialCreationOption::FailIfExists)` creates one
   RSA-2048 key pair in the user's Hello container (TPM-backed when a TPM is present). This is done
-  once, when the user turns Hello on, and prompts for Hello.
+  when the user turns Hello on and no usable key exists, and prompts for Hello. A usable key is
+  reused; an unusable one (`OpenAsync` status not `Success` or `NotFound`) is deleted and created
+  again, so turning Hello off and on repairs it.
 - `OpenAsync("shush-hello")` + `KeyCredential::RequestSignAsync(challenge)` prompts for Hello
   (fingerprint, face or PIN) and returns an RSASSA-PKCS1-v1_5 / SHA-256 signature.
-- `DeleteAsync("shush-hello")` when the user turns Hello off.
+- `DeleteAsync("shush-hello")` is not called when the user turns Hello off: every vault shares
+  the key pair, so it is kept (section 7).
 
 No CNG key-storage-provider calls, no DPAPI, no `NCRYPT_UI_POLICY`.
 
@@ -104,7 +107,7 @@ The session (challenge and blob) is wiped when any of these happen:
 | Vault header changed on disk (`header_hash` mismatch) | The file is not the one the session was armed for. |
 | 3 failed or cancelled Hello prompts in a row | Limits prompt-fatigue attacks. |
 | Hello key missing or `KeyCredentialStatus` not `Success` | Enrollment changed or key deleted. |
-| Hello turned off | Also deletes the key pair. |
+| Hello turned off | Wipes this session only. The key pair is shared by every vault and is kept, so other vaults with Hello on keep working. |
 
 ### 8. Prompting rules
 
