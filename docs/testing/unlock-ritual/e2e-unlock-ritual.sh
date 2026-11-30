@@ -52,9 +52,11 @@ check "disc button focused after Esc reseal" "document.activeElement?.id === 'un
 
 # Re-open, then reseal by clicking the open case itself
 $D click "#unseal" >/dev/null; sleep 1.4
+$D fill "#master-password" "typed-then-resealed" >/dev/null
 check "open case label names the reseal action" "document.querySelector('#unseal').getAttribute('aria-label').startsWith('Reseal')"
 $D click "#unseal" >/dev/null; sleep 1
 check "resealed via case click: lid closed, form inert" "($lid === 'none' || $lid === 'matrix(1, 0, 0, 1, 0, 0)') && $form.inert"
+check "password was cleared on case-click reseal" "document.querySelector('#master-password').value === ''"
 
 # Re-open for the remainder of the test
 $D click "#unseal" >/dev/null; sleep 1.4

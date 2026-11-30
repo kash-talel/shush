@@ -159,6 +159,12 @@
     passwordInput?.select();
   }
 
+  // The second click of a double-click that unsealed the case must not reseal it.
+  function resealFromCase(event: MouseEvent) {
+    if (event.detail > 1) return;
+    void reseal();
+  }
+
   async function reseal() {
     if (busy) return;
     unsealed = false;
@@ -217,7 +223,7 @@
         label={unsealed ? "Reseal vault case and choose another vault" : `Unseal the vault${vault.name && !vault.hide_names ? ` ${vault.name}` : ""}`}
         expanded={unsealed}
         controls="unlock-form"
-        onclick={unsealed ? reseal : unseal}
+        onclick={unsealed ? resealFromCase : unseal}
         onshudderend={() => (shudder = false)}
       />
     </div>

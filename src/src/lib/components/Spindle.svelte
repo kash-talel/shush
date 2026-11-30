@@ -35,7 +35,7 @@
     expanded?: boolean;
     controls?: string;
     element?: HTMLElement;
-    onclick?: () => void;
+    onclick?: (event: MouseEvent) => void;
     onshudderend?: () => void;
   } = $props();
 
