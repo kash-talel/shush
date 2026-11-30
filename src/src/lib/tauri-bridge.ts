@@ -642,7 +642,9 @@ export interface SyncFound {
   address: string;
 }
 export const syncStatus = () => invoke<SyncStatus>("sync_status");
-export const syncStartPairing = () => invoke<SyncStatus>("sync_start_pairing");
+/** `acceptPublic`: the user confirmed the Public-network warning; the window is still never advertised (#229). */
+export const syncStartPairing = (acceptPublic = false) =>
+  invoke<SyncStatus>("sync_start_pairing", { acceptPublic });
 export const syncCancelPairing = () => invoke<void>("sync_cancel_pairing");
 export const syncJoin = (address: string, code: string) =>
   invoke<{ name: string; fingerprint: string }>("sync_join", { address, code });
