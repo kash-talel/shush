@@ -107,6 +107,10 @@ windows = { version = "0.62", features = [
     "Security_Cryptography",
     "Security_Cryptography_Core",
     "Storage_Streams",
+    # Public-network check before a pairing window (issue #229): the Network List
+    # Manager only reads the profile category; it opens no sockets.
+    "Win32_Networking_NetworkListManager",
+    "Win32_System_Com",
 ] }
 # --- Additions ---
 thiserror = "2"

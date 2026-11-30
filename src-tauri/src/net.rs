@@ -1088,6 +1088,62 @@ impl Drop for Advertisement {
     }
 }
 
+/// Whether Windows reports any connected network as **Public**
+/// (`lan-sync.md` §5; issue #229). Reads the Network List Manager only: no
+/// sockets. Any failure answers `false` (the profile is unknown, not Public).
+#[cfg(all(feature = "network", windows))]
+#[allow(unsafe_code)] // COM FFI; the block carries a SAFETY comment.
+pub fn network_is_public() -> bool {
+    use windows::Win32::Networking::NetworkListManager::{
+        INetwork, INetworkListManager, NetworkListManager, NLM_ENUM_NETWORK_CONNECTED,
+        NLM_NETWORK_CATEGORY_PUBLIC,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+    // A short-lived thread owns its own COM apartment, so this never clashes
+    // with whatever mode the caller's thread was initialised in.
+    std::thread::spawn(|| {
+        // SAFETY: COM calls on a thread that initialised COM and releases
+        // every interface before uninitialising it.
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if hr.is_err() {
+                return false;
+            }
+            let public = (|| -> windows::core::Result<bool> {
+                let nlm: INetworkListManager =
+                    CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
+                let nets = nlm.GetNetworks(NLM_ENUM_NETWORK_CONNECTED)?;
+                loop {
+                    let mut slot: [Option<INetwork>; 1] = [None];
+                    let mut got = 0u32;
+                    nets.Next(&mut slot, Some(&mut got))?;
+                    if got == 0 {
+                        return Ok(false);
+                    }
+                    if let Some(n) = slot[0].take() {
+                        if n.GetCategory()? == NLM_NETWORK_CATEGORY_PUBLIC {
+                            return Ok(true);
+                        }
+                    }
+                }
+            })()
+            .unwrap_or(false);
+            CoUninitialize();
+            public
+        }
+    })
+    .join()
+    .unwrap_or(false)
+}
+
+/// Off Windows there is no Network List Manager: the profile is unknown.
+#[cfg(all(feature = "network", not(windows)))]
+pub fn network_is_public() -> bool {
+    false
+}
+
 /// This machine's IPv4 addresses a peer could dial (up, not loopback or
 /// link-local), for the pairing screen's manual-entry hint.
 #[cfg(feature = "network")]
@@ -1772,6 +1828,14 @@ mod tests {
         assert!(g2.is_air_gapped(), "wrong type");
     }
 
+    /// The Network List Manager query answers (either way) without panicking
+    /// or hanging, including on machines with no network.
+    #[cfg(all(feature = "network", windows))]
+    #[test]
+    fn network_profile_query_answers() {
+        let _ = network_is_public();
+    }
+
     /// No other source file may open sockets: everything goes through the gate.
     #[test]
     fn no_socket_types_outside_the_gate() {
@@ -1802,7 +1866,10 @@ mod tests {
         let cargo = std::fs::read_to_string(manifest.join("Cargo.toml")).unwrap();
         let cargo = cargo
             .replace("mdns-sd = {", "")
-            .replace("\"dep:mdns-sd\"", "");
+            .replace("\"dep:mdns-sd\"", "")
+            // The Network List Manager feature (issue #229) only reads the
+            // network profile category; it opens no sockets.
+            .replace("\"Win32_Networking_NetworkListManager\"", "");
         for n in [
             "reqwest",
             "hyper",

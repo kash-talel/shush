@@ -32,6 +32,8 @@
   let searched = $state(false);
   let confirmForget = $state<string | null>(null);
   let confirmReset = $state(false);
+  // Windows reports a Public profile (#229): warn first, then open without advertising.
+  let publicWarn = $state(false);
 
   async function refresh() {
     try {
@@ -45,10 +47,15 @@
   $effect(() => {
     refresh();
     const tick = setInterval(() => (secondsLeft = Math.max(0, secondsLeft - 1)), 1000);
-    window.addEventListener(NETWORK_CHANGED_EVENT, refresh);
+    // A network change makes an earlier Public warning stale (#229).
+    const onNetworkChanged = () => {
+      publicWarn = false;
+      refresh();
+    };
+    window.addEventListener(NETWORK_CHANGED_EVENT, onNetworkChanged);
     return () => {
       clearInterval(tick);
-      window.removeEventListener(NETWORK_CHANGED_EVENT, refresh);
+      window.removeEventListener(NETWORK_CHANGED_EVENT, onNetworkChanged);
     };
   });
 
@@ -68,6 +75,23 @@
       await f();
     } catch (e) {
       error = toCmdError(e);
+    } finally {
+      busy = false;
+      await refresh();
+    }
+  }
+
+  async function startPairing(acceptPublic = false) {
+    publicWarn = false;
+    busy = true;
+    error = null;
+    notice = "";
+    try {
+      await syncStartPairing(acceptPublic);
+    } catch (e) {
+      const err = toCmdError(e);
+      if (err.code === "SYNC_PUBLIC_NETWORK") publicWarn = true;
+      else error = err;
     } finally {
       busy = false;
       await refresh();
@@ -157,8 +181,17 @@
     {#if windowMessage}
       <p class="text-xs text-zinc-300" role="status">{windowMessage}</p>
     {/if}
+    {#if publicWarn}
+      <div class="flex flex-col gap-2 text-xs text-caution" role="alert">
+        <span>Windows reports this network as Public (a cafe, hotel or other shared network). The pairing window will not be announced here: the other device must type this device's address. Continue only if you trust the people on this network.</span>
+        <div class="flex gap-2">
+          <button type="button" class="key h-8 flex-1 text-[11px]" disabled={busy || disabled} onclick={() => startPairing(true)}>PAIR WITHOUT ANNOUNCING</button>
+          <button type="button" class="key-steel h-8 flex-1 text-[11px]" disabled={busy} onclick={() => (publicWarn = false)}>CANCEL</button>
+        </div>
+      </div>
+    {/if}
     <div class="flex gap-2">
-      <button type="button" class="key h-9 flex-1 text-xs" disabled={busy || disabled} onclick={() => run(syncStartPairing)}>PAIR DEVICE</button>
+      <button type="button" class="key h-9 flex-1 text-xs" disabled={busy || disabled} onclick={() => startPairing()}>PAIR DEVICE</button>
       <button type="button" class="key-steel h-9 flex-1 text-xs" disabled={busy || disabled} onclick={() => (joining = !joining)} aria-expanded={joining}>JOIN DEVICE</button>
     </div>
   {/if}

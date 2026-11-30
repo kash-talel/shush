@@ -3615,15 +3615,19 @@ fn sync_status(app: tauri::AppHandle) -> Result<SyncStatus, CmdError> {
 /// *Sync → Pair device*: opens a 2-minute pairing window on this device and
 /// shows its one-time code and address (`lan-sync.md` §3).
 #[tauri::command]
-async fn sync_start_pairing(app: tauri::AppHandle) -> Result<SyncStatus, CmdError> {
+async fn sync_start_pairing(
+    app: tauri::AppHandle,
+    accept_public: Option<bool>,
+) -> Result<SyncStatus, CmdError> {
     let a = app.clone();
-    blocking(move || sync_open_window(&a)).await?;
+    let accept = accept_public.unwrap_or(false);
+    blocking(move || sync_open_window(&a, accept)).await?;
     sync_status_of(&app)
 }
 
 /// Without network support the preflight always refuses.
 #[cfg(not(feature = "network"))]
-fn sync_open_window(app: &tauri::AppHandle) -> Result<(), CmdError> {
+fn sync_open_window(app: &tauri::AppHandle, _accept_public: bool) -> Result<(), CmdError> {
     sync_preflight(app)?;
     Err(CmdError::new(
         "SYNC_AIR_GAPPED",
@@ -3632,10 +3636,21 @@ fn sync_open_window(app: &tauri::AppHandle) -> Result<(), CmdError> {
 }
 
 #[cfg(feature = "network")]
-fn sync_open_window(app: &tauri::AppHandle) -> Result<(), CmdError> {
+fn sync_open_window(app: &tauri::AppHandle, accept_public: bool) -> Result<(), CmdError> {
     sync_preflight(app)?;
+    // lan-sync.md §5: on a Public profile warn first and never advertise.
+    let public = sync_network_is_public();
+    if public && !accept_public {
+        return Err(CmdError::new(
+            "SYNC_PUBLIC_NETWORK",
+            "Windows reports this network as Public (a cafe, hotel or other shared network). \
+             A pairing window will not be announced here: the other device must type this \
+             device's address. \
+             Continue only if you trust the people on this network.",
+        ));
+    }
     let identity = sync_identity(app)?;
-    let advertise = read(app, |d| Ok(d.sync.advertise))?;
+    let advertise = read(app, |d| Ok(d.sync.advertise))? && !public;
     let code = sync::pairing::new_code().map_err(pair_error)?;
     let gate = app.state::<net::NetGate>();
     let listener = gate
@@ -3682,6 +3697,17 @@ fn sync_open_window(app: &tauri::AppHandle) -> Result<(), CmdError> {
         drop(ad);
     });
     Ok(())
+}
+
+/// Whether the active network profile is Public. Debug builds honour
+/// `SHUSH_TEST_PUBLIC_NETWORK=1|0` so tests need no real Public network.
+#[cfg(feature = "network")]
+fn sync_network_is_public() -> bool {
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("SHUSH_TEST_PUBLIC_NETWORK") {
+        return v == "1";
+    }
+    net::network_is_public()
 }
 
 #[tauri::command]
