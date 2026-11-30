@@ -3643,7 +3643,10 @@ fn sync_open_window(app: &tauri::AppHandle, accept_public: bool) -> Result<(), C
     if public && !accept_public {
         return Err(CmdError::new(
             "SYNC_PUBLIC_NETWORK",
-            "Windows reports this network as Public (a cafe, hotel or other shared network).              A pairing window will not be announced here: the other device must type this              device's address. Continue only if you trust the people on this network.",
+            "Windows reports this network as Public (a cafe, hotel or other shared network). \
+             A pairing window will not be announced here: the other device must type this \
+             device's address. \
+             Continue only if you trust the people on this network.",
         ));
     }
     let identity = sync_identity(app)?;

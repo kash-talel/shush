@@ -1138,6 +1138,12 @@ pub fn network_is_public() -> bool {
     .unwrap_or(false)
 }
 
+/// Off Windows there is no Network List Manager: the profile is unknown.
+#[cfg(all(feature = "network", not(windows)))]
+pub fn network_is_public() -> bool {
+    false
+}
+
 /// This machine's IPv4 addresses a peer could dial (up, not loopback or
 /// link-local), for the pairing screen's manual-entry hint.
 #[cfg(feature = "network")]

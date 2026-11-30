@@ -47,10 +47,15 @@
   $effect(() => {
     refresh();
     const tick = setInterval(() => (secondsLeft = Math.max(0, secondsLeft - 1)), 1000);
-    window.addEventListener(NETWORK_CHANGED_EVENT, refresh);
+    // A network change makes an earlier Public warning stale (#229).
+    const onNetworkChanged = () => {
+      publicWarn = false;
+      refresh();
+    };
+    window.addEventListener(NETWORK_CHANGED_EVENT, onNetworkChanged);
     return () => {
       clearInterval(tick);
-      window.removeEventListener(NETWORK_CHANGED_EVENT, refresh);
+      window.removeEventListener(NETWORK_CHANGED_EVENT, onNetworkChanged);
     };
   });
 
@@ -180,7 +185,7 @@
       <div class="flex flex-col gap-2 text-xs text-caution" role="alert">
         <span>Windows reports this network as Public (a cafe, hotel or other shared network). The pairing window will not be announced here: the other device must type this device's address. Continue only if you trust the people on this network.</span>
         <div class="flex gap-2">
-          <button type="button" class="key h-8 flex-1 text-[11px]" disabled={busy} onclick={() => startPairing(true)}>PAIR WITHOUT ANNOUNCING</button>
+          <button type="button" class="key h-8 flex-1 text-[11px]" disabled={busy || disabled} onclick={() => startPairing(true)}>PAIR WITHOUT ANNOUNCING</button>
           <button type="button" class="key-steel h-8 flex-1 text-[11px]" disabled={busy} onclick={() => (publicWarn = false)}>CANCEL</button>
         </div>
       </div>
