@@ -38,9 +38,13 @@ pub fn is_supported() -> bool {
         .unwrap_or(false)
 }
 
-/// Creates the Hello key pair (prompts for Hello). An existing key of the same
-/// name is kept.
+/// Creates the Hello key pair (prompts for Hello). A usable existing key of the
+/// same name is kept; one that is unusable (enrollment changed) is deleted and
+/// created again, so turning Hello off and on repairs it (spec section 7).
 pub fn create_key() -> Result<(), SignError> {
+    if matches!(open_key(), Err(SignError::KeyMissing)) {
+        let _ = delete_key();
+    }
     let r = KeyCredentialManager::RequestCreateAsync(
         &HSTRING::from(KEY_NAME),
         KeyCredentialCreationOption::FailIfExists,
@@ -57,8 +61,8 @@ pub fn create_key() -> Result<(), SignError> {
 }
 
 /// Deletes the Hello key pair. A key that is already gone is not an error.
-/// Not called by the app: the key is shared by all vaults (spec section 7).
-#[allow(dead_code)]
+/// Only [`create_key`] calls it, for an unusable key: the key is shared by all
+/// vaults, so turning Hello off keeps it (spec section 7).
 pub fn delete_key() -> Result<(), SignError> {
     KeyCredentialManager::DeleteAsync(&HSTRING::from(KEY_NAME))
         .and_then(|op| op.join())

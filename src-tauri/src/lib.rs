@@ -1679,7 +1679,7 @@ async fn hello_status(app: tauri::AppHandle) -> Result<HelloStatus, CmdError> {
     .await
 }
 
-/// Turns Hello on (creates the key pair, prompting once) or off (wipes the
+/// Turns Hello on (creates the key pair if no usable one exists) or off (wipes the
 /// session; the shared key pair stays). Needs the vault open and writable.
 #[tauri::command]
 async fn hello_set_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), CmdError> {

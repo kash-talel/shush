@@ -26,7 +26,9 @@ Windows 10 1507), called from Rust through the `windows` crate:
 - `IsSupportedAsync()` gates the feature. If it is false, the setting is hidden.
 - `RequestCreateAsync("shush-hello", KeyCredentialCreationOption::FailIfExists)` creates one
   RSA-2048 key pair in the user's Hello container (TPM-backed when a TPM is present). This is done
-  once, when the user turns Hello on, and prompts for Hello.
+  when the user turns Hello on and no usable key exists, and prompts for Hello. A usable key is
+  reused; an unusable one (`OpenAsync` status not `Success` or `NotFound`) is deleted and created
+  again, so turning Hello off and on repairs it.
 - `OpenAsync("shush-hello")` + `KeyCredential::RequestSignAsync(challenge)` prompts for Hello
   (fingerprint, face or PIN) and returns an RSASSA-PKCS1-v1_5 / SHA-256 signature.
 - `DeleteAsync("shush-hello")` is not called when the user turns Hello off: every vault shares
