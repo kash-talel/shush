@@ -1680,7 +1680,7 @@ async fn hello_status(app: tauri::AppHandle) -> Result<HelloStatus, CmdError> {
 }
 
 /// Turns Hello on (creates the key pair, prompting once) or off (wipes the
-/// session and deletes the key pair). Needs the vault open and writable.
+/// session; the shared key pair stays). Needs the vault open and writable.
 #[tauri::command]
 async fn hello_set_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), CmdError> {
     blocking(move || {
@@ -1707,7 +1707,8 @@ async fn hello_set_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), C
                 d.settings.enable_windows_hello = false;
                 Ok(())
             })?;
-            let _ = os::win_hello::delete_key();
+            // The key pair is shared by every vault, so it is kept: another vault
+            // may still have Hello on (spec section 7).
             Ok(())
         }
     })

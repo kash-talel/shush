@@ -57,6 +57,8 @@ pub fn create_key() -> Result<(), SignError> {
 }
 
 /// Deletes the Hello key pair. A key that is already gone is not an error.
+/// Not called by the app: the key is shared by all vaults (spec section 7).
+#[allow(dead_code)]
 pub fn delete_key() -> Result<(), SignError> {
     KeyCredentialManager::DeleteAsync(&HSTRING::from(KEY_NAME))
         .and_then(|op| op.join())

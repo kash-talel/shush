@@ -104,7 +104,7 @@ The session (challenge and blob) is wiped when any of these happen:
 | Vault header changed on disk (`header_hash` mismatch) | The file is not the one the session was armed for. |
 | 3 failed or cancelled Hello prompts in a row | Limits prompt-fatigue attacks. |
 | Hello key missing or `KeyCredentialStatus` not `Success` | Enrollment changed or key deleted. |
-| Hello turned off | Also deletes the key pair. |
+| Hello turned off | Wipes this session only. The key pair is shared by every vault and is kept, so other vaults with Hello on keep working. |
 
 ### 8. Prompting rules
 
