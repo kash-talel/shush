@@ -106,6 +106,10 @@ pub enum VaultError {
     /// The duress password must differ from the master password.
     #[error("the duress password must differ from the master password")]
     DuressSameAsMaster,
+    /// A rekey would destroy the other slot, whose credentials the session
+    /// does not hold (docs/FORMAT.md, Vault lifecycle).
+    #[error("remove the duress password before changing the vault's credentials")]
+    RekeyWithDuress,
     /// Underlying cryptographic failure.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
@@ -127,6 +131,18 @@ pub struct CreateOptions {
     /// AEAD suite.
     pub suite: CipherSuite,
     /// Argon2id parameters.
+    pub kdf: KdfParams,
+}
+
+/// What a rekey changes the vault's protection to.
+pub struct RekeyTarget<'a> {
+    /// New master password; `None` keeps the current one (with a new salt).
+    pub password: Option<&'a [u8]>,
+    /// New keyfile; `None` means the vault no longer needs one.
+    pub keyfile: Option<&'a KeyfileDigest>,
+    /// New AEAD suite.
+    pub suite: CipherSuite,
+    /// New Argon2id parameters.
     pub kdf: KdfParams,
 }
 
@@ -600,6 +616,93 @@ impl OpenVault {
         // the two files shows only this slot changing (see [`Self::refresh`]).
         let _ = self.refresh(path);
         Ok(())
+    }
+
+    /// Rekey (docs/FORMAT.md, Vault lifecycle): replaces what protects the
+    /// vault with `target` (new password and/or keyfile, cipher suite, KDF
+    /// parameters). Draws a new salt, derives new keys and re-seals the
+    /// payload and every attachment blob under them. On any failure the
+    /// session keeps its old keys and the file is unchanged.
+    ///
+    /// The current credentials are re-derived and must match this session.
+    /// Refused while a duress password is set. A decoy session cannot know it
+    /// is one, so the caller must warn that this destroys any hidden vault in
+    /// the other slot. Runs Argon2id twice: call it off the UI thread.
+    pub fn rekey(
+        &mut self,
+        path: &Path,
+        current_password: &[u8],
+        current_keyfile: Option<&KeyfileDigest>,
+        target: &RekeyTarget<'_>,
+    ) -> Result<(), VaultError> {
+        if self.duress_enabled() {
+            return Err(VaultError::RekeyWithDuress);
+        }
+        match (self.header.keyfile_required, current_keyfile.is_some()) {
+            (true, false) => return Err(VaultError::KeyfileRequired),
+            (false, true) => return Err(VaultError::KeyfileNotExpected),
+            _ => {}
+        }
+        let current = derive_master_key(
+            current_password,
+            current_keyfile,
+            &self.header.salt,
+            &self.header.kdf,
+        )?;
+        if !VaultKeys::derive(&current)
+            .canary_key()
+            .ct_eq(self.keys.canary_key())
+        {
+            return Err(VaultError::Crypto(CryptoError::WrongCredentials));
+        }
+        drop(current);
+
+        let header = Header {
+            kind: FileKind::Vault,
+            suite: target.suite,
+            keyfile_required: target.keyfile.is_some(),
+            kdf: target.kdf,
+            salt: kdf::generate_salt()?,
+        };
+        let master = derive_master_key(
+            target.password.unwrap_or(current_password),
+            target.keyfile,
+            &header.salt,
+            &header.kdf,
+        )?;
+        let keys = VaultKeys::derive(&master);
+        drop(master);
+
+        let mut data = self.data.clone();
+        let blobs = attachments::reseal_all(
+            path,
+            &mut data,
+            &self.keys,
+            &self.header.salt,
+            &keys,
+            &header,
+        )?;
+
+        let old_header = std::mem::replace(&mut self.header, header);
+        let old_keys = std::mem::replace(&mut self.keys, keys);
+        let old_data = std::mem::replace(&mut self.data, data);
+        // The other slot's header authentication no longer holds: it becomes
+        // random bytes (it was random already when no duress password is set).
+        let old_other = std::mem::take(&mut self.slot.other);
+        match self.save_checked(path, None) {
+            Ok(()) => {
+                blobs.discard_old();
+                Ok(())
+            }
+            Err(e) => {
+                self.header = old_header;
+                self.keys = old_keys;
+                self.data = old_data;
+                self.slot.other = old_other;
+                blobs.discard_new();
+                Err(e)
+            }
+        }
     }
 
     /// Overwrites the other slot with random bytes, destroying the decoy.
@@ -1447,5 +1550,84 @@ mod tests {
             read_header(&dir.path().join("missing")).err(),
             Some(VaultError::NotFound)
         );
+    }
+
+    #[test]
+    fn rekey_changes_password_keyfile_cipher_and_kdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let mut v = create_vault_file(&path, b"old password", None, FAST).unwrap();
+        v.data_mut().items.push(note("n", "secret body"));
+        v.save(&path).unwrap();
+        let old_salt = v.header().salt;
+        let kf = keyfile::digest_bytes(b"keyfile bytes").unwrap();
+        let kdf2 = KdfParams {
+            mem_kib: 2048,
+            iterations: 2,
+            parallelism: 1,
+        };
+        let target = RekeyTarget {
+            password: Some(b"new password"),
+            keyfile: Some(&kf),
+            suite: CipherSuite::XChaCha20Poly1305,
+            kdf: kdf2,
+        };
+        // Wrong current password changes nothing.
+        let before = std::fs::read(&path).unwrap();
+        assert!(v.rekey(&path, b"nope", None, &target).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(v.header().salt, old_salt);
+
+        v.rekey(&path, b"old password", None, &target).unwrap();
+        assert_ne!(v.header().salt, old_salt);
+        let bytes = read_vault_file(&path).unwrap();
+        assert!(OpenVault::unlock(&bytes, b"old password", None).is_err());
+        let o = OpenVault::unlock(&bytes, b"new password", Some(&kf)).unwrap();
+        assert_eq!(o.header().suite, CipherSuite::XChaCha20Poly1305);
+        assert_eq!(o.header().kdf, kdf2);
+        assert!(o.header().keyfile_required);
+        assert_eq!(o.data().items.len(), 1);
+        // The session keeps working under the new keys.
+        v.save(&path).unwrap();
+
+        // Remove the keyfile again, keep the password.
+        let back = RekeyTarget {
+            password: None,
+            keyfile: None,
+            suite: CipherSuite::Aes256Gcm,
+            kdf: FAST.kdf,
+        };
+        v.rekey(&path, b"new password", Some(&kf), &back).unwrap();
+        let o = OpenVault::unlock(&read_vault_file(&path).unwrap(), b"new password", None).unwrap();
+        assert!(!o.header().keyfile_required);
+    }
+
+    #[test]
+    fn rekey_is_refused_with_a_duress_password_and_on_changed_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let mut v = create_vault_file(&path, b"real pw", None, FAST).unwrap();
+        let target = RekeyTarget {
+            password: Some(b"other"),
+            keyfile: None,
+            suite: CipherSuite::Aes256Gcm,
+            kdf: FAST.kdf,
+        };
+        v.set_duress(&path, b"real pw", b"duress pw", None).unwrap();
+        assert_eq!(
+            v.rekey(&path, b"real pw", None, &target).err(),
+            Some(VaultError::RekeyWithDuress)
+        );
+        v.clear_duress(&path).unwrap();
+        // Another writer replaced the file: the rekey fails and keeps old keys.
+        let salt = v.header().salt;
+        let mut other = unlock_file(&path, b"real pw").unwrap();
+        other.refresh(&path).unwrap();
+        assert_eq!(
+            v.rekey(&path, b"real pw", None, &target).err(),
+            Some(VaultError::ChangedOnDisk)
+        );
+        assert_eq!(v.header().salt, salt);
+        assert!(unlock_file(&path, b"real pw").is_ok());
     }
 }

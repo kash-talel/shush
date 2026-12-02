@@ -537,6 +537,23 @@ export const vaultInSyncFolder = () => invoke<boolean>("vault_in_sync_folder");
 /** Destroys the decoy vault. */
 export const clearDuressPassword = () => invoke<void>("clear_duress_password");
 
+// ---- rekey (issue #149) ---------------------------------------------------------
+
+export interface RekeyRequest {
+  /** Keyfile the vault needs today, if any. */
+  currentKeyfilePath: string | null;
+  /** Keyfile after the change: `none` removes it, `existing` keeps or replaces it. */
+  newKeyfile: KeyfileChoice;
+  cipherId: number;
+  kdf: KdfParams;
+  /** Also delete `vault.shush.bak`, which holds the vault under the old credentials. */
+  deleteBak: boolean;
+}
+
+/** Changes password, keyfile, cipher or KDF; an empty `newPassword` keeps the current one. */
+export const rekeyVault = (currentPassword: string, newPassword: string, req: RekeyRequest) =>
+  invokeWithSecrets<VaultSummary>("rekey_vault", req, [currentPassword, newPassword]);
+
 // ---- browser bridge (issue #52) -------------------------------------------------
 
 export interface BridgePairing {

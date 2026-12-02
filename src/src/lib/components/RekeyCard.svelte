@@ -1,0 +1,188 @@
+<script lang="ts">
+  import { KeyRound, LoaderCircle, TriangleAlert } from "@lucide/svelte";
+  import PasswordField from "./PasswordField.svelte";
+  import KeyfileAttach from "./KeyfileAttach.svelte";
+  import {
+    appInfo,
+    duressStatus,
+    rekeyVault,
+    toCmdError,
+    vaultStatus,
+    type CipherInfo,
+    type CmdError,
+    type KdfParams,
+    type KeyfileInfo,
+  } from "../tauri-bridge";
+
+  // Change credentials (issue #149): new password, keyfile add / remove, cipher, KDF cost.
+  // Rust re-derives the current credentials, draws a new salt and re-seals the vault and
+  // every attachment. Refused while a duress password is set.
+  type KeyfileMode = "keep" | "remove" | "replace";
+  let { onchanged }: { onchanged: () => void } = $props();
+
+  let ciphers = $state<CipherInfo[]>([]);
+  let keyfileRequired = $state(false);
+  let duress = $state(false);
+  let current = $state("");
+  let currentKeyfile = $state<{ path: string; info: KeyfileInfo } | null>(null);
+  let password = $state("");
+  let confirm = $state("");
+  let keyfileMode = $state<KeyfileMode>("keep");
+  let newKeyfile = $state<{ path: string; info: KeyfileInfo } | null>(null);
+  let cipherId = $state(1);
+  let kdf = $state<KdfParams>({ mem_kib: 65536, iterations: 3, parallelism: 4 });
+  let deleteBak = $state(true);
+  let busy = $state(false);
+  let armed = $state(false);
+  let result = $state<string | null>(null);
+  let error = $state<CmdError | null>(null);
+
+  async function load() {
+    try {
+      const [info, status, d] = await Promise.all([appInfo(), vaultStatus(), duressStatus()]);
+      ciphers = info.supported_ciphers;
+      keyfileRequired = status.keyfile_required ?? false;
+      cipherId = status.cipher?.id ?? info.default_cipher.id;
+      kdf = status.kdf ?? info.default_kdf;
+      duress = d;
+    } catch (e) {
+      error = toCmdError(e);
+    }
+  }
+  load();
+
+  // Keeping the keyfile means sending the same file again.
+  const newKeyfilePath = $derived(
+    keyfileMode === "replace" ? (newKeyfile?.path ?? null) : keyfileMode === "keep" && keyfileRequired ? (currentKeyfile?.path ?? null) : null,
+  );
+  const keyfileOk = $derived(
+    (!keyfileRequired || currentKeyfile !== null) && (keyfileMode !== "replace" || newKeyfile !== null),
+  );
+  const canApply = $derived(
+    current.length > 0 &&
+      password === confirm &&
+      keyfileOk &&
+      (!(keyfileRequired && keyfileMode === "remove") || password.length >= 8),
+  );
+
+  function reset() {
+    armed = false;
+    result = null;
+  }
+
+  async function apply() {
+    if (!canApply) return;
+    if (!armed) {
+      // The duress card beside this one may have changed it since mount.
+      try {
+        duress = await duressStatus();
+      } catch (e) {
+        error = toCmdError(e);
+        return;
+      }
+      if (duress) return;
+      armed = true;
+      return;
+    }
+    busy = true;
+    error = null;
+    result = null;
+    try {
+      await rekeyVault(current, password, {
+        currentKeyfilePath: keyfileRequired ? (currentKeyfile?.path ?? null) : null,
+        newKeyfile: newKeyfilePath ? { mode: "existing", path: newKeyfilePath } : { mode: "none" },
+        cipherId,
+        kdf,
+        deleteBak,
+      });
+      result = "Credentials changed. Backups and older copies of the vault still open with the old password.";
+      current = "";
+      password = "";
+      confirm = "";
+      keyfileMode = "keep";
+      newKeyfile = null;
+      // The old keyfile no longer opens the vault (it was removed or replaced).
+      currentKeyfile = null;
+      onchanged();
+      await load();
+    } catch (e) {
+      error = toCmdError(e);
+    } finally {
+      busy = false;
+      armed = false;
+    }
+  }
+</script>
+
+<div class="flex flex-col gap-3 rounded-[7px] border border-hairline bg-surface/60 p-4 shadow-[inset_0_1px_0_rgb(255_255_255/0.03)]">
+  <h3 class="flex items-center gap-2 font-display text-[15px] font-bold text-zinc-50">
+    <KeyRound class="size-4 text-uv" aria-hidden="true" /> Change password, keyfile or encryption
+  </h3>
+  <p class="text-xs leading-5 text-zinc-400">
+    Re-encrypts the whole vault, including attachments, under new keys. Anyone who already holds an older copy
+    or backup can still open it with the old password.
+  </p>
+  {#if duress}
+    <p class="text-xs text-caution" role="note">Remove the duress password first: it cannot be changed along with the vault's credentials.</p>
+  {/if}
+
+  <PasswordField id="rekey-current" label="Current password" autocomplete="current-password" placeholder="required" bind:value={current} oninput={reset} />
+  {#if keyfileRequired}
+    <div>
+      <span class="mb-1.5 block text-xs font-medium text-caution">Current keyfile</span>
+      <KeyfileAttach bind:keyfile={currentKeyfile} required acceptDrop={false} onerror={(e) => (error = e)} onchange={reset} />
+    </div>
+  {/if}
+  <PasswordField id="rekey-new" label="New password" autocomplete="new-password" placeholder="leave empty to keep the current one" bind:value={password} oninput={reset} />
+  <PasswordField id="rekey-confirm" label="Confirm new password" autocomplete="new-password" placeholder="repeat the new password" bind:value={confirm} oninput={reset} />
+  {#if confirm.length > 0 && password !== confirm}
+    <p class="text-[11px] text-danger">The passwords do not match.</p>
+  {/if}
+
+  <fieldset class="flex flex-col gap-1.5 text-xs text-zinc-300">
+    <legend class="mb-1 text-xs font-medium text-zinc-400">Keyfile</legend>
+    {#if keyfileRequired}
+      <label class="flex items-center gap-2"><input type="radio" bind:group={keyfileMode} value="keep" onchange={reset} /> Keep the current keyfile</label>
+      <label class="flex items-center gap-2"><input type="radio" bind:group={keyfileMode} value="replace" onchange={reset} /> Use a different keyfile</label>
+      <label class="flex items-center gap-2"><input type="radio" bind:group={keyfileMode} value="remove" onchange={reset} /> Remove the keyfile (needs a new password of 8+ characters)</label>
+    {:else}
+      <label class="flex items-center gap-2"><input type="radio" bind:group={keyfileMode} value="keep" onchange={reset} /> No keyfile</label>
+      <label class="flex items-center gap-2"><input type="radio" bind:group={keyfileMode} value="replace" onchange={reset} /> Add a keyfile</label>
+    {/if}
+    {#if keyfileMode === "replace"}
+      <KeyfileAttach bind:keyfile={newKeyfile} required acceptDrop={false} onerror={(e) => (error = e)} onchange={reset} />
+    {/if}
+  </fieldset>
+
+  <label class="flex flex-col gap-1 text-xs text-zinc-300">
+    Cipher
+    <select bind:value={cipherId} onchange={reset} class="h-9 rounded-[4px] border border-hairline bg-surface px-2">
+      {#each ciphers as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+    </select>
+  </label>
+  <div class="grid grid-cols-3 gap-2 text-xs text-zinc-300">
+    <label class="flex flex-col gap-1">Memory (KiB)<input type="number" min="1024" bind:value={kdf.mem_kib} oninput={reset} class="h-9 rounded-[4px] border border-hairline bg-surface px-2" /></label>
+    <label class="flex flex-col gap-1">Passes<input type="number" min="1" max="64" bind:value={kdf.iterations} oninput={reset} class="h-9 rounded-[4px] border border-hairline bg-surface px-2" /></label>
+    <label class="flex flex-col gap-1">Threads<input type="number" min="1" max="16" bind:value={kdf.parallelism} oninput={reset} class="h-9 rounded-[4px] border border-hairline bg-surface px-2" /></label>
+  </div>
+  <label class="flex items-center gap-2 text-xs text-zinc-300">
+    <input type="checkbox" bind:checked={deleteBak} /> Delete the old backup copy (vault.shush.bak)
+  </label>
+
+  {#if error}
+    <p class="flex items-start gap-1.5 text-xs text-danger" role="alert">
+      <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      <span><span class="font-mono">[{error.code}]</span> {error.message}</span>
+    </p>
+  {/if}
+  {#if result}<p class="text-xs text-uv" role="status">{result}</p>{/if}
+  {#if armed}
+    <p class="hazard rounded-[4px] border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger" role="alert">
+      This replaces the vault's encryption. If the vault file also holds a hidden second vault that you cannot see from here, it becomes unreadable for good. Make sure you remember the new password.
+    </p>
+  {/if}
+  <button type="button" onclick={apply} disabled={busy || !canApply} class={["key h-9 text-xs", armed && "hazard bg-danger! shadow-[0_2px_0_#7a2410]!"]}>
+    {#if busy}<LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />{/if}
+    {armed ? "CONFIRM: RE-ENCRYPT VAULT" : "CHANGE CREDENTIALS"}
+  </button>
+</div>

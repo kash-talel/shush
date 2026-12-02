@@ -101,8 +101,15 @@ save can retry. The update prompt says when the signed
 `vault.shush.bak` holds the vault as it was before the restore. If the save is refused or fails,
 nothing on disk changes.
 
-**Rekey operations (Required).** These are: change master password, add or remove the keyfile, change
-cipher suite, change KDF parameters, set or clear the duress password. All of them:
+**Rekey operations (implemented, #149, except the duress password and the recovery envelope).** These are:
+change master password, add or remove the keyfile, change cipher suite, change KDF parameters, set or
+clear the duress password. All of them:
+
+*Implementation note.* Attachment blobs are re-sealed under **fresh blob ids** (the blob AAD binds the
+id), each written and verified before the vault file is replaced; the old blobs are deleted only after
+the replace succeeds, and the new ones are deleted if it fails. A crash leaves unreferenced blobs that
+`gc_orphans` removes. A decoy session cannot detect that it is one, so the UI warns that a rekey
+destroys any hidden second slot.
 
 1. Require the current credentials again (re-derive; do not trust the unlocked session).
 2. Draw a **new `KDF_SALT`** (a changed password, keyfile or parameter set must never reuse a salt),

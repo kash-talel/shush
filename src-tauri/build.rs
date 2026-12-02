@@ -61,6 +61,7 @@ const COMMANDS: &[&str] = &[
     "verify_keyfile_backup",
     "vault_in_sync_folder",
     "clear_duress_password",
+    "rekey_vault",
     "bridge_state",
     "bridge_start_pairing",
     "bridge_cancel_pairing",
