@@ -53,7 +53,7 @@
 
   // Keeping the keyfile means sending the same file again.
   const newKeyfilePath = $derived(
-    keyfileMode === "replace" ? (newKeyfile?.path ?? null) : keyfileMode === "keep" ? (currentKeyfile?.path ?? null) : null,
+    keyfileMode === "replace" ? (newKeyfile?.path ?? null) : keyfileMode === "keep" && keyfileRequired ? (currentKeyfile?.path ?? null) : null,
   );
   const keyfileOk = $derived(
     (!keyfileRequired || currentKeyfile !== null) && (keyfileMode !== "replace" || newKeyfile !== null),
@@ -61,7 +61,6 @@
   const canApply = $derived(
     current.length > 0 &&
       password === confirm &&
-      !duress &&
       keyfileOk &&
       (!(keyfileRequired && keyfileMode === "remove") || password.length >= 8),
   );
@@ -74,6 +73,14 @@
   async function apply() {
     if (!canApply) return;
     if (!armed) {
+      // The duress card beside this one may have changed it since mount.
+      try {
+        duress = await duressStatus();
+      } catch (e) {
+        error = toCmdError(e);
+        return;
+      }
+      if (duress) return;
       armed = true;
       return;
     }
@@ -94,6 +101,8 @@
       confirm = "";
       keyfileMode = "keep";
       newKeyfile = null;
+      // The old keyfile no longer opens the vault (it was removed or replaced).
+      currentKeyfile = null;
       onchanged();
       await load();
     } catch (e) {

@@ -126,6 +126,10 @@ impl From<VaultError> for CmdError {
                 "DURESS_SAME_AS_MASTER",
                 "The duress password must be different from the master password.",
             ),
+            V::RekeyWithDuress => Self::new(
+                "REKEY_WITH_DURESS",
+                "Remove the duress password before changing the vault's credentials.",
+            ),
             V::NotAVault
             | V::WrongKind(_)
             | V::UnsupportedVersion(_)
@@ -1607,13 +1611,17 @@ async fn rekey_vault(
                 let _ = std::fs::remove_file(p);
             }
         };
-        // Policy checks run before anything is written. A password-only vault
-        // needs a real password; a vault keeping its parameters is not
-        // forced up to the floor (it may predate it).
+        // Policy checks run before anything is written. A new password meets
+        // the same floor as at creation; a kept password must meet it only
+        // when the keyfile is being removed (it then protects the vault alone).
+        // A vault keeping its parameters is not forced up to the KDF floor.
+        let removing_keyfile = current_digest.is_some() && new_digest.is_none();
         let checks = (|| -> Result<(), CmdError> {
             let normalized =
                 crypto::kdf::normalize_password(effective).map_err(VaultError::from)?;
-            if new_digest.is_none() && normalized.chars().count() < MIN_PASSWORD_CHARS {
+            if (!keep_password || removing_keyfile)
+                && normalized.chars().count() < MIN_PASSWORD_CHARS
+            {
                 return Err(CmdError::new(
                     "WEAK_PASSWORD",
                     format!("Use a master password of at least {MIN_PASSWORD_CHARS} characters."),
