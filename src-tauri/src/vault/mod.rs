@@ -693,8 +693,13 @@ impl OpenVault {
         match self.save_checked(path, None) {
             Ok(()) => {
                 if delete_bak {
-                    let _ = std::fs::remove_file(container::sibling(path, "bak"));
-                    blobs.discard_old();
+                    // Only drop the old blobs once `.bak` is really gone; a
+                    // `.bak` left behind (sharing violation) still needs them.
+                    match std::fs::remove_file(container::sibling(path, "bak")) {
+                        Ok(()) => blobs.discard_old(),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => blobs.discard_old(),
+                        Err(_) => {}
+                    }
                 }
                 // Otherwise `.bak` still references the old blobs and needs
                 // them to be readable (issue #325); `gc_orphans` removes
