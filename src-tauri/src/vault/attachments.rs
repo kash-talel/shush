@@ -659,7 +659,7 @@ mod tests {
                 parallelism: 1,
             },
         };
-        v.rekey(&path, b"pw", None, &target).unwrap();
+        v.rekey(&path, b"pw", None, &target, true).unwrap();
         assert!(!blob_path(&path, &att.id).unwrap().exists());
         let reopened = crate::vault::OpenVault::unlock(
             &crate::vault::read_vault_file(&path).unwrap(),
@@ -677,5 +677,31 @@ mod tests {
             data
         );
         assert_eq!(std::fs::read_dir(blob_dir(&path)).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn rekey_keeping_bak_keeps_old_blobs_until_gc() {
+        let (_d, path, mut v, item) = setup();
+        let att = v
+            .add_attachment(&path, &item, "a.bin", "application/octet-stream", b"xyz")
+            .unwrap();
+        let target = crate::vault::RekeyTarget {
+            password: Some(b"fresh pw"),
+            keyfile: None,
+            suite: CipherSuite::XChaCha20Poly1305,
+            kdf: KdfParams {
+                mem_kib: 1024,
+                iterations: 1,
+                parallelism: 1,
+            },
+        };
+        v.rekey(&path, b"pw", None, &target, false).unwrap();
+        assert!(container::sibling(&path, "bak").exists());
+        // The kept .bak still references the old blob, so it must exist.
+        assert!(blob_path(&path, &att.id).unwrap().exists());
+        // After .bak rotates, gc removes it.
+        v.refresh(&path).unwrap();
+        assert_eq!(gc_orphans(&path, v.data()), 1);
+        assert!(!blob_path(&path, &att.id).unwrap().exists());
     }
 }
