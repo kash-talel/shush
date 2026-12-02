@@ -213,6 +213,88 @@ fn write_blob(
     })
 }
 
+/// Blob files touched by a rekey: new ones written, old ones to remove.
+pub struct ResealedBlobs {
+    created: Vec<PathBuf>,
+    old: Vec<PathBuf>,
+}
+
+impl ResealedBlobs {
+    /// The vault file now references the new blobs: remove the old ones.
+    pub fn discard_old(self) {
+        for p in &self.old {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// The rekey failed: remove the new blobs, the old ones stay in use.
+    pub fn discard_new(self) {
+        for p in &self.created {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Re-seals every attachment blob under `new_keys` / `new_header` for a rekey.
+///
+/// Each blob is read with the old keys and written, verified, under a fresh
+/// id (so the old blob stays untouched until the vault file has been
+/// replaced); `data` is updated to the new ids. A blob that is already
+/// missing is left alone. On failure the new blobs are removed.
+pub fn reseal_all(
+    vault_path: &Path,
+    data: &mut VaultData,
+    old_keys: &VaultKeys,
+    old_salt: &[u8; SALT_LEN],
+    new_keys: &VaultKeys,
+    new_header: &super::Header,
+) -> Result<ResealedBlobs, VaultError> {
+    let mut done = ResealedBlobs {
+        created: Vec::new(),
+        old: Vec::new(),
+    };
+    let result = (|| {
+        for item in &mut data.items {
+            let b = match item {
+                VaultItem::Login(l) => &mut l.base,
+                VaultItem::SecureNote(n) => &mut n.base,
+            };
+            for a in &mut b.attachments {
+                let old_path = blob_path(vault_path, &a.id)?;
+                let bytes = match std::fs::read(&old_path) {
+                    Ok(b) => b,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                let plain = open_blob(old_keys, old_salt, &a.id, &bytes)?;
+                let fresh = new_id();
+                let sealed =
+                    seal_blob(new_keys, new_header.suite, &new_header.salt, &fresh, &plain)?;
+                let new_path = blob_path(vault_path, &fresh)?;
+                done.created.push(new_path.clone());
+                container::write_atomic(&new_path, &sealed, |written| {
+                    let back = open_blob(new_keys, &new_header.salt, &fresh, written)?;
+                    if back.as_slice() == plain.as_slice() {
+                        Ok(())
+                    } else {
+                        Err(VaultError::WriteVerifyFailed)
+                    }
+                })?;
+                done.old.push(old_path);
+                a.id = fresh;
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(done),
+        Err(e) => {
+            done.discard_new();
+            Err(e)
+        }
+    }
+}
+
 impl OpenVault {
     /// Adds a file to an item: blob first, then metadata (see module docs).
     pub fn add_attachment(
@@ -558,5 +640,42 @@ mod tests {
         assert!(!orphan.exists());
         assert!(blob_path(&path, &keep.id).unwrap().exists());
         assert!(blob_dir(&path).join("notes.txt").exists());
+    }
+
+    #[test]
+    fn rekey_reseals_attachments_and_removes_old_blobs() {
+        let (_d, path, mut v, item) = setup();
+        let data = b"attachment bytes".repeat(500);
+        let att = v
+            .add_attachment(&path, &item, "a.bin", "application/octet-stream", &data)
+            .unwrap();
+        let target = crate::vault::RekeyTarget {
+            password: Some(b"fresh pw"),
+            keyfile: None,
+            suite: CipherSuite::XChaCha20Poly1305,
+            kdf: KdfParams {
+                mem_kib: 1024,
+                iterations: 1,
+                parallelism: 1,
+            },
+        };
+        v.rekey(&path, b"pw", None, &target).unwrap();
+        assert!(!blob_path(&path, &att.id).unwrap().exists());
+        let reopened = crate::vault::OpenVault::unlock(
+            &crate::vault::read_vault_file(&path).unwrap(),
+            b"fresh pw",
+            None,
+        )
+        .unwrap();
+        let new_id = all_attachment_ids(reopened.data())
+            .next()
+            .unwrap()
+            .to_string();
+        assert_ne!(new_id, att.id);
+        assert_eq!(
+            reopened.read_attachment(&path, &new_id).unwrap().as_slice(),
+            data
+        );
+        assert_eq!(std::fs::read_dir(blob_dir(&path)).unwrap().count(), 1);
     }
 }

@@ -65,6 +65,7 @@
     "allow-verify-keyfile-backup",
     "allow-vault-in-sync-folder",
     "allow-clear-duress-password",
+    "allow-rekey-vault",
     "allow-bridge-state",
     "allow-bridge-start-pairing",
     "allow-bridge-cancel-pairing",

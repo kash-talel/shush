@@ -1555,6 +1555,120 @@ async fn clear_duress_password(app: tauri::AppHandle) -> Result<(), CmdError> {
     .await
 }
 
+/// Rekey (issue #149, docs/FORMAT.md "Vault lifecycle"): change the master
+/// password, add / remove the keyfile, change the cipher or the KDF parameters.
+/// Frame secrets: current password, new password (empty keeps the current one).
+#[tauri::command]
+async fn rekey_vault(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<VaultSummary, CmdError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Meta {
+        current_keyfile_path: Option<String>,
+        new_keyfile: KeyfileChoice,
+        cipher_id: u8,
+        kdf: KdfParams,
+        /// Remove `vault.shush.bak` (it holds the vault under the old credentials).
+        delete_bak: bool,
+    }
+    let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 2)?;
+    let new_password = secrets.pop().expect("two secrets");
+    let current_password = secrets.pop().expect("two secrets");
+    blocking(move || {
+        let suite = CipherSuite::from_id(meta.cipher_id).map_err(VaultError::from)?;
+        let current_digest = meta
+            .current_keyfile_path
+            .as_deref()
+            .map(|p| crypto::keyfile::digest_file(Path::new(p)).map_err(keyfile_error))
+            .transpose()?;
+        let keep_password = new_password.as_slice().is_empty();
+        let effective: &[u8] = if keep_password {
+            current_password.as_slice()
+        } else {
+            new_password.as_slice()
+        };
+        let mut generated: Option<PathBuf> = None;
+        let new_digest: Option<KeyfileDigest> = match &meta.new_keyfile {
+            KeyfileChoice::None => None,
+            KeyfileChoice::Existing { path } => {
+                Some(crypto::keyfile::digest_file(Path::new(path)).map_err(keyfile_error)?)
+            }
+            KeyfileChoice::Generate { path } => {
+                let p = PathBuf::from(path);
+                let d = crypto::keyfile::create_keyfile(&p).map_err(keyfile_error)?;
+                generated = Some(p);
+                Some(d)
+            }
+        };
+        let cleanup = |g: &Option<PathBuf>| {
+            if let Some(p) = g {
+                let _ = std::fs::remove_file(p);
+            }
+        };
+        // Policy checks run before anything is written. A password-only vault
+        // needs a real password; a vault keeping its parameters is not
+        // forced up to the floor (it may predate it).
+        let checks = (|| -> Result<(), CmdError> {
+            let normalized =
+                crypto::kdf::normalize_password(effective).map_err(VaultError::from)?;
+            if new_digest.is_none() && normalized.chars().count() < MIN_PASSWORD_CHARS {
+                return Err(CmdError::new(
+                    "WEAK_PASSWORD",
+                    format!("Use a master password of at least {MIN_PASSWORD_CHARS} characters."),
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(e) = checks {
+            cleanup(&generated);
+            return Err(e);
+        }
+        let result = app
+            .state::<VaultState>()
+            .with_mut(|u| {
+                if u.read_only {
+                    return Err(read_only_err());
+                }
+                if meta.kdf != u.vault.header().kdf && !meta.kdf.meets_policy() {
+                    return Err(CmdError::new(
+                        "WEAK_KDF",
+                        "Key derivation parameters are below the safety floor.",
+                    ));
+                }
+                let path = u.path.clone();
+                let target = vault::RekeyTarget {
+                    password: (!keep_password).then_some(effective),
+                    keyfile: new_digest.as_ref(),
+                    suite,
+                    kdf: meta.kdf,
+                };
+                u.vault.rekey(
+                    &path,
+                    current_password.as_slice(),
+                    current_digest.as_ref(),
+                    &target,
+                )?;
+                if meta.delete_bak {
+                    let _ = std::fs::remove_file(vault::container::sibling(&path, "bak"));
+                }
+                Ok(summary(&path, &u.vault, u.read_only))
+            })
+            .unwrap_or_else(|| Err(locked()));
+        match &result {
+            Ok(_) => {
+                // The wrapped Hello sub-keys belong to the old credentials.
+                app.state::<vault::hello::HelloState>()
+                    .evict(vault::hello::EvictReason::KeysChanged);
+            }
+            Err(_) => cleanup(&generated),
+        }
+        result
+    })
+    .await
+}
+
 // ---- Windows Hello quick unlock (issue #66, docs/spec/windows-hello.md) ----------
 
 /// Identity a Hello session is bound to: the vault file path, case-folded.
@@ -4035,6 +4149,7 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             verify_keyfile_backup,
             vault_in_sync_folder,
             clear_duress_password,
+            rekey_vault,
             bridge_state,
             bridge_start_pairing,
             bridge_cancel_pairing,
