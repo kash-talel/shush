@@ -1657,10 +1657,8 @@ async fn rekey_vault(
                     current_password.as_slice(),
                     current_digest.as_ref(),
                     &target,
+                    meta.delete_bak,
                 )?;
-                if meta.delete_bak {
-                    let _ = std::fs::remove_file(vault::container::sibling(&path, "bak"));
-                }
                 Ok(summary(&path, &u.vault, u.read_only))
             })
             .unwrap_or_else(|| Err(locked()));
