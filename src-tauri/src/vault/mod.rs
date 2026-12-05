@@ -28,7 +28,7 @@ pub mod sync_merge;
 pub mod watch;
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
@@ -628,6 +628,10 @@ impl OpenVault {
     /// Refused while a duress password is set. A decoy session cannot know it
     /// is one, so the caller must warn that this destroys any hidden vault in
     /// the other slot. Runs Argon2id twice: call it off the UI thread.
+    ///
+    /// With `delete_bak`, returns the old backup copies that exist but could
+    /// not be deleted (still locked, read-only, ...): they open with the old
+    /// credentials, so the caller must name them to the user (issue #331).
     pub fn rekey(
         &mut self,
         path: &Path,
@@ -635,7 +639,7 @@ impl OpenVault {
         current_keyfile: Option<&KeyfileDigest>,
         target: &RekeyTarget<'_>,
         delete_bak: bool,
-    ) -> Result<(), VaultError> {
+    ) -> Result<Vec<PathBuf>, VaultError> {
         if self.duress_enabled() {
             return Err(VaultError::RekeyWithDuress);
         }
@@ -692,21 +696,25 @@ impl OpenVault {
         let old_other = std::mem::take(&mut self.slot.other);
         match self.save_checked(path, None) {
             Ok(()) => {
+                let mut left = Vec::new();
                 if delete_bak {
                     // Only drop the old blobs once `.bak` is really gone; a
                     // `.bak` left behind (sharing violation) still needs them.
                     // The pre-migration copies `v<N>.bak` open with the old
                     // credentials too (issue #328), so they go as well.
-                    let bak_gone = container::remove_with_retry(&container::sibling(path, "bak"));
-                    let copies_gone = container::remove_premigration_copies(path);
-                    if bak_gone && copies_gone {
+                    let bak = container::sibling(path, "bak");
+                    if !container::remove_with_retry(&bak) {
+                        left.push(bak);
+                    }
+                    left.extend(container::remove_premigration_copies(path));
+                    if left.is_empty() {
                         blobs.discard_old();
                     }
                 }
                 // Otherwise `.bak` still references the old blobs and needs
                 // them to be readable (issue #325); `gc_orphans` removes
                 // them once a later save has rotated `.bak`.
-                Ok(())
+                Ok(left)
             }
             Err(e) => {
                 self.header = old_header;
@@ -1460,14 +1468,14 @@ mod tests {
         let tmp = container::sibling(&path, "v2.bak.tmp");
         std::fs::write(&v1, b"old").unwrap();
         std::fs::write(&tmp, b"old").unwrap();
-        assert!(container::remove_premigration_copies(&path));
+        assert!(container::remove_premigration_copies(&path).is_empty());
         assert!(!copy.exists() && !v1.exists() && !tmp.exists());
         assert!(path.exists());
         // Nothing left to remove is not a failure.
-        assert!(container::remove_premigration_copies(&path));
-        // A copy that cannot be removed is reported.
+        assert!(container::remove_premigration_copies(&path).is_empty());
+        // A copy that cannot be removed is reported by path.
         std::fs::create_dir(&copy).unwrap();
-        assert!(!container::remove_premigration_copies(&path));
+        assert_eq!(container::remove_premigration_copies(&path), vec![copy]);
     }
 
     #[test]
@@ -1589,6 +1597,32 @@ mod tests {
             read_header(&dir.path().join("missing")).err(),
             Some(VaultError::NotFound)
         );
+    }
+
+    #[test]
+    fn rekey_reports_old_copies_it_could_not_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let mut v = create_vault_file(&path, b"old password", None, FAST).unwrap();
+        v.save(&path).unwrap();
+        // A directory where a copy goes cannot be removed as a file.
+        let stuck = container::sibling(&path, "v1.bak");
+        std::fs::create_dir(&stuck).unwrap();
+        let target = RekeyTarget {
+            password: Some(b"new password"),
+            keyfile: None,
+            suite: CipherSuite::Aes256Gcm,
+            kdf: FAST.kdf,
+        };
+        let left = v
+            .rekey(&path, b"old password", None, &target, true)
+            .unwrap();
+        assert_eq!(left, vec![stuck]);
+        // Without delete_bak nothing is attempted, so nothing is reported.
+        let left = v
+            .rekey(&path, b"new password", None, &target, false)
+            .unwrap();
+        assert!(left.is_empty());
     }
 
     #[test]
