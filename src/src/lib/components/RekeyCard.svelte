@@ -69,7 +69,8 @@
   function reset() {
     armed = false;
     result = null;
-    undeleted = [];
+    // `undeleted` stays until the next rekey starts: the user needs the
+    // paths while they go and delete the files (issue #331).
   }
 
   async function apply() {
