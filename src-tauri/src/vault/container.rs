@@ -467,6 +467,40 @@ pub fn keep_premigration_copy(path: &Path, bytes: &[u8]) -> Result<(), VaultErro
     write_atomic_keep_bak(&copy, bytes, |_| Ok(()))
 }
 
+/// Removes every pre-migration copy (`path.v<N>.bak`, issue #199) of the vault
+/// at `path`, and any leftover temp file of one. A rekey with "delete the old
+/// backup" uses it: those copies still open with the old credentials (issue
+/// #328). Returns `false` if a copy that exists could not be removed.
+pub fn remove_premigration_copies(path: &Path) -> bool {
+    let mut all_gone = true;
+    for v in 0..FORMAT_VERSION {
+        for suffix in [format!("v{v}.bak"), format!("v{v}.bak.tmp")] {
+            if !remove_with_retry(&sibling(path, &suffix)) {
+                all_gone = false;
+            }
+        }
+    }
+    all_gone
+}
+
+/// Removes `path`, retrying briefly while another process (antivirus, an
+/// indexer, a sync client) holds it. A missing file counts as removed.
+pub fn remove_with_retry(path: &Path) -> bool {
+    const ATTEMPTS: u32 = 10;
+    let mut attempt = 0;
+    loop {
+        match fs::remove_file(path) {
+            Ok(()) => return true,
+            Err(e) if e.kind() == ErrorKind::NotFound => return true,
+            Err(e) if attempt + 1 < ATTEMPTS && is_transient(&e) => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(25 * u64::from(attempt)));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 fn rename_with_retry(from: &Path, to: &Path) -> Result<(), VaultError> {
     const ATTEMPTS: u32 = 10;
     let mut attempt = 0;

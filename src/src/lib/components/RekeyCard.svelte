@@ -95,7 +95,9 @@
         kdf,
         deleteBak,
       });
-      result = "Credentials changed. Backups and older copies of the vault still open with the old password.";
+      result = deleteBak
+        ? "Credentials changed. Exported backups still open with the old password."
+        : "Credentials changed. Backups and older copies of the vault still open with the old password.";
       current = "";
       password = "";
       confirm = "";
@@ -166,7 +168,7 @@
     <label class="flex flex-col gap-1">Threads<input type="number" min="1" max="16" bind:value={kdf.parallelism} oninput={reset} class="h-9 rounded-[4px] border border-hairline bg-surface px-2" /></label>
   </div>
   <label class="flex items-center gap-2 text-xs text-zinc-300">
-    <input type="checkbox" bind:checked={deleteBak} /> Delete the old backup copy (vault.shush.bak)
+    <input type="checkbox" bind:checked={deleteBak} /> Delete the old backup copies (vault.shush.bak and any older-format copy)
   </label>
 
   {#if error}

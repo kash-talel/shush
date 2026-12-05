@@ -1581,7 +1581,8 @@ async fn rekey_vault(
         new_keyfile: KeyfileChoice,
         cipher_id: u8,
         kdf: KdfParams,
-        /// Remove `vault.shush.bak` (it holds the vault under the old credentials).
+        /// Remove `vault.shush.bak` and the pre-migration copies `vault.shush.v<N>.bak`
+        /// (they hold the vault under the old credentials).
         delete_bak: bool,
     }
     let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 2)?;

@@ -695,10 +695,12 @@ impl OpenVault {
                 if delete_bak {
                     // Only drop the old blobs once `.bak` is really gone; a
                     // `.bak` left behind (sharing violation) still needs them.
-                    match std::fs::remove_file(container::sibling(path, "bak")) {
-                        Ok(()) => blobs.discard_old(),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => blobs.discard_old(),
-                        Err(_) => {}
+                    // The pre-migration copies `v<N>.bak` open with the old
+                    // credentials too (issue #328), so they go as well.
+                    let bak_gone = container::remove_with_retry(&container::sibling(path, "bak"));
+                    let copies_gone = container::remove_premigration_copies(path);
+                    if bak_gone && copies_gone {
+                        blobs.discard_old();
                     }
                 }
                 // Otherwise `.bak` still references the old blobs and needs
@@ -1441,6 +1443,31 @@ mod tests {
             std::fs::read(container::sibling(&path, "v2.bak")).unwrap(),
             v2
         );
+    }
+
+    #[test]
+    fn remove_premigration_copies_removes_every_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let v = OpenVault::create(b"pw", None, FAST).unwrap();
+        let v2 = container::seal(&v.header, &v.keys, &encode_json(v.data()).unwrap()).unwrap();
+        std::fs::write(&path, &v2).unwrap();
+        let mut opened = unlock_file(&path, b"pw").unwrap();
+        opened.refresh(&path).unwrap();
+        let copy = container::sibling(&path, "v2.bak");
+        assert!(copy.exists());
+        let v1 = container::sibling(&path, "v1.bak");
+        let tmp = container::sibling(&path, "v2.bak.tmp");
+        std::fs::write(&v1, b"old").unwrap();
+        std::fs::write(&tmp, b"old").unwrap();
+        assert!(container::remove_premigration_copies(&path));
+        assert!(!copy.exists() && !v1.exists() && !tmp.exists());
+        assert!(path.exists());
+        // Nothing left to remove is not a failure.
+        assert!(container::remove_premigration_copies(&path));
+        // A copy that cannot be removed is reported.
+        std::fs::create_dir(&copy).unwrap();
+        assert!(!container::remove_premigration_copies(&path));
     }
 
     #[test]
