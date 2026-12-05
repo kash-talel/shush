@@ -107,7 +107,7 @@
   {#if summary && onboarding}
     <OnboardingScreen color={unlockedColor ?? "crimson"} ondone={() => (onboarding = false)} />
   {:else if summary}
-    <Dashboard {summary} hotkey={info?.spotlight_hotkey ?? null} onlock={doLock} onlockforget={doLockForget} oncopied={(secs) => (clipboardUntil = Date.now() + secs * 1000)} />
+    <Dashboard {summary} onrekeyed={(s) => { if (summary) summary = s; }} hotkey={info?.spotlight_hotkey ?? null} onlock={doLock} onlockforget={doLockForget} oncopied={(secs) => (clipboardUntil = Date.now() + secs * 1000)} />
   {:else if newTarget && targetStatus}
     <CreateVaultScreen
       vault={targetStatus}

@@ -130,6 +130,7 @@ impl From<VaultError> for CmdError {
                 "REKEY_WITH_DURESS",
                 "Remove the duress password before changing the vault's credentials.",
             ),
+            V::AttachmentUnreadable(_) => Self::new("ATTACHMENT_UNREADABLE", e.to_string()),
             V::NotAVault
             | V::WrongKind(_)
             | V::UnsupportedVersion(_)
@@ -1650,41 +1651,54 @@ async fn rekey_vault(
             cleanup(&generated);
             return Err(e);
         }
-        let result = app
-            .state::<VaultState>()
-            .with_mut(|u| {
-                if u.read_only {
-                    return Err(read_only_err());
-                }
-                if meta.kdf != u.vault.header().kdf && !meta.kdf.meets_policy() {
-                    return Err(CmdError::new(
-                        "WEAK_KDF",
-                        "Key derivation parameters are below the safety floor.",
-                    ));
-                }
-                let path = u.path.clone();
-                let target = vault::RekeyTarget {
-                    password: (!keep_password).then_some(effective),
-                    keyfile: new_digest.as_ref(),
-                    suite,
-                    kdf: meta.kdf,
-                };
-                let undeleted = u.vault.rekey(
-                    &path,
-                    current_password.as_slice(),
-                    current_digest.as_ref(),
-                    &target,
-                    meta.delete_bak,
-                )?;
-                Ok(RekeyResult {
-                    summary: summary(&path, &u.vault, u.read_only),
-                    undeleted_copies: undeleted
-                        .iter()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .collect(),
+        // Read-only and policy refusals first, then the two Argon2id runs
+        // outside the vault-state lock (lock / auto-lock never wait for them),
+        // then a short critical section that re-checks and commits.
+        let target = vault::RekeyTarget {
+            password: (!keep_password).then_some(effective),
+            keyfile: new_digest.as_ref(),
+            suite,
+            kdf: meta.kdf,
+        };
+        let result = (|| {
+            let before = app
+                .state::<VaultState>()
+                .with(|u| {
+                    if u.read_only {
+                        return Err(read_only_err());
+                    }
+                    if meta.kdf != u.vault.header().kdf && !meta.kdf.meets_policy() {
+                        return Err(CmdError::new(
+                            "WEAK_KDF",
+                            "Key derivation parameters are below the safety floor.",
+                        ));
+                    }
+                    Ok(u.vault.rekey_header(current_digest.is_some())?)
                 })
-            })
-            .unwrap_or_else(|| Err(locked()));
+                .unwrap_or_else(|| Err(locked()))?;
+            let derived = vault::derive_rekey(
+                &before,
+                current_password.as_slice(),
+                current_digest.as_ref(),
+                &target,
+            )?;
+            app.state::<VaultState>()
+                .with_mut(|u| {
+                    if u.read_only {
+                        return Err(read_only_err());
+                    }
+                    let path = u.path.clone();
+                    let undeleted = u.vault.rekey_with(&path, derived, meta.delete_bak)?;
+                    Ok(RekeyResult {
+                        summary: summary(&path, &u.vault, u.read_only),
+                        undeleted_copies: undeleted
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect(),
+                    })
+                })
+                .unwrap_or_else(|| Err(locked()))
+        })();
         match &result {
             Ok(_) => {
                 // The wrapped Hello sub-keys belong to the old credentials.

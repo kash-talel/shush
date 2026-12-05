@@ -25,16 +25,27 @@
     type ImportMode,
     type ImportPreview,
     type KeyfileInfo,
+    type VaultSummary,
   } from "../tauri-bridge";
 
   // Settings → Backup & Export (spec §9.1) and backup import.
   let {
     readOnly = false,
     onimported,
+    onrekeyed,
   }: {
     readOnly?: boolean;
     onimported: () => void;
+    onrekeyed?: (summary: VaultSummary) => void;
   } = $props();
+
+  // Bumped after a rekey so cards that read the vault's keyfile state at mount reload it.
+  let credentialsEpoch = $state(0);
+  function rekeyed(summary: VaultSummary) {
+    credentialsEpoch += 1;
+    onrekeyed?.(summary);
+    onimported();
+  }
 
   // ---- export ----
   let exportMode = $state<"same_as_vault" | "dedicated">("same_as_vault");
@@ -317,11 +328,11 @@
       </div>
       <CsvImport {onimported} />
       <HelloCard />
-      <DuressCard />
-      <RekeyCard onchanged={onimported} />
+      {#key credentialsEpoch}<DuressCard />{/key}
+      <RekeyCard onchanged={rekeyed} />
     {/if}
 
-    <KeyfileVerifyCard />
+    {#key credentialsEpoch}<KeyfileVerifyCard />{/key}
 
     <BrowserCard onchanged={onimported} />
 
