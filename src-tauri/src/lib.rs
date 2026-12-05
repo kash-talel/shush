@@ -131,6 +131,12 @@ impl From<VaultError> for CmdError {
                 "Remove the duress password before changing the vault's credentials.",
             ),
             V::AttachmentUnreadable(_) => Self::new("ATTACHMENT_UNREADABLE", e.to_string()),
+            V::RecoveryNeedsKeyfile => Self::new("RECOVERY_NEEDS_KEYFILE", e.to_string()),
+            V::RecoveryUnavailable => Self::new("RECOVERY_UNAVAILABLE", e.to_string()),
+            V::RecoveryCodeMismatch => Self::new("RECOVERY_CODE_MISMATCH", e.to_string()),
+            V::Crypto(C::InvalidRecoveryCode) => {
+                Self::new("RECOVERY_CODE_INVALID", C::InvalidRecoveryCode.to_string())
+            }
             V::NotAVault
             | V::WrongKind(_)
             | V::UnsupportedVersion(_)
@@ -289,6 +295,13 @@ struct VaultStatus {
     read_only: bool,
     /// From the (authenticated) header; `None` if there is no readable vault.
     keyfile_required: Option<bool>,
+    /// The file is format v4 and uses a keyfile, so a recovery code may stand
+    /// in for the keyfile (issue #243). Public header facts: a vault that set
+    /// no code looks the same.
+    recovery_available: bool,
+    /// On-disk format version from the header (4 has the recovery envelope);
+    /// a rekey moves an older file to the newest one (issue #243).
+    format_version: Option<u16>,
     cipher: Option<CipherInfo>,
     kdf: Option<KdfParams>,
     /// Set when a file exists but its header is unreadable.
@@ -329,6 +342,8 @@ fn status_for(
         unlocked,
         read_only: if unlocked { read_only } else { file_ro },
         keyfile_required: None,
+        recovery_available: false,
+        format_version: None,
         cipher: None,
         kdf: None,
         error: None,
@@ -349,6 +364,8 @@ fn status_for(
         match vault::read_header(path) {
             Ok(h) => {
                 status.keyfile_required = Some(h.keyfile_required);
+                status.recovery_available = h.envelope.is_some() && h.keyfile_required;
+                status.format_version = vault::read_format_version(path).ok();
                 status.cipher = Some(cipher_info(h.suite));
                 status.kdf = Some(h.kdf);
                 status.can_delete = true;
@@ -1045,12 +1062,24 @@ enum KeyfileChoice {
     Generate { path: String },
 }
 
+#[cfg(test)]
 fn create_vault_blocking(
     vault_file: &Path,
     password: &[u8],
     keyfile: &KeyfileChoice,
     cipher_id: u8,
     kdf: KdfParams,
+) -> Result<OpenVault, CmdError> {
+    create_vault_with_recovery_blocking(vault_file, password, keyfile, cipher_id, kdf, None)
+}
+
+fn create_vault_with_recovery_blocking(
+    vault_file: &Path,
+    password: &[u8],
+    keyfile: &KeyfileChoice,
+    cipher_id: u8,
+    kdf: KdfParams,
+    recovery: Option<&crypto::RecoveryCode>,
 ) -> Result<OpenVault, CmdError> {
     let suite = CipherSuite::from_id(cipher_id).map_err(VaultError::from)?;
     if !kdf.meets_policy() {
@@ -1084,11 +1113,12 @@ fn create_vault_blocking(
         }
     };
 
-    let result = vault::create_vault_file(
+    let result = vault::create_vault_file_with_recovery(
         vault_file,
         password,
         digest.as_ref(),
         CreateOptions { suite, kdf },
+        recovery,
     );
     if result.is_err() {
         // A freshly generated keyfile for a vault that was never written is
@@ -1108,17 +1138,38 @@ struct NewVaultTarget {
     color: Option<String>,
 }
 
+/// The new vault's summary, plus the recovery code when one was asked for.
+/// The code is shown once by the screen that asked; nothing stores it
+/// (issue #243).
+#[derive(Serialize)]
+struct CreateResult {
+    #[serde(flatten)]
+    summary: VaultSummary,
+    recovery_code: Option<String>,
+}
+
+impl std::fmt::Debug for CreateResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateResult")
+            .field("summary", &self.summary)
+            .finish_non_exhaustive()
+    }
+}
+
 #[tauri::command]
 async fn create_vault(
     app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
-) -> Result<VaultSummary, CmdError> {
+) -> Result<CreateResult, CmdError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Meta {
         keyfile: KeyfileChoice,
         cipher_id: u8,
         target: Option<NewVaultTarget>,
+        /// Issue a recovery code for the keyfile (needs a keyfile).
+        #[serde(default)]
+        recovery_code: bool,
     }
     // The password arrives as raw bytes, copied to locked memory and the IPC
     // buffer wiped at once (issues #6, #115).
@@ -1127,6 +1178,7 @@ async fn create_vault(
         keyfile,
         cipher_id,
         target,
+        recovery_code,
     } = meta;
     let password = secrets.remove(0);
     require_locked(&app)?;
@@ -1146,12 +1198,17 @@ async fn create_vault(
         let state = app.state::<VaultState>();
         let ticket = state.begin_unlock();
         let lock = vault::lock::VaultLock::acquire(&path)?;
-        let vault = create_vault_blocking(
+        let code = recovery_code
+            .then(crypto::RecoveryCode::generate)
+            .transpose()
+            .map_err(VaultError::from)?;
+        let vault = create_vault_with_recovery_blocking(
             &path,
             password.as_slice(),
             &keyfile,
             cipher_id,
             KdfParams::default(),
+            code.as_ref(),
         )?;
         // List the new vault (first run: the default one) and select it.
         edit_registry(&app, |reg, def| {
@@ -1190,7 +1247,10 @@ async fn create_vault(
             .map_err(|_| {
                 CmdError::new("LOCKED_DURING_UNLOCK", "Vault was locked while opening.")
             })?;
-        Ok(s)
+        Ok(CreateResult {
+            summary: s,
+            recovery_code: code.map(|c| c.display().to_string()),
+        })
     })
     .await
 }
@@ -1331,56 +1391,113 @@ async fn unlock(
     app.state::<vault::hello::HelloState>()
         .evict_unless_vault(&hello_vault_id(&path));
     blocking(move || {
-        let state = app.state::<VaultState>();
-        let ticket = state.begin_unlock();
-        // Taken before reading the file, so the snapshot we load cannot be
-        // replaced by another process while we hold it (issue #9).
-        // If the lock cannot be taken because the location or media is
-        // read-only or access is denied (not a sharing violation), unlock in
-        // read-only mode without a lock (issue #48).
-        let (lock, read_only) = {
-            let file_ro = std::fs::metadata(&path)
-                .map(|m| m.permissions().readonly())
-                .unwrap_or(false);
-            if file_ro {
-                (None, true)
-            } else {
-                match vault::lock::VaultLock::try_acquire(&path)? {
-                    Some(lock) => (Some(lock), false),
-                    None => (None, true),
-                }
+        unlock_into_state(&app, path, |p| {
+            unlock_blocking(p, &password, keyfile_path.as_deref())
+        })
+    })
+    .await
+}
+
+/// Opens the vault at `path` with `open` (a password unlock or a recovery
+/// unlock, issue #243) and makes it the unlocked vault. The steps after the
+/// credentials are checked are the same for both.
+fn unlock_into_state(
+    app: &tauri::AppHandle,
+    path: PathBuf,
+    open: impl FnOnce(&Path) -> Result<OpenVault, CmdError>,
+) -> Result<VaultSummary, CmdError> {
+    let state = app.state::<VaultState>();
+    let ticket = state.begin_unlock();
+    // Taken before reading the file, so the snapshot we load cannot be
+    // replaced by another process while we hold it (issue #9).
+    // If the lock cannot be taken because the location or media is
+    // read-only or access is denied (not a sharing violation), unlock in
+    // read-only mode without a lock (issue #48).
+    let (lock, read_only) = {
+        let file_ro = std::fs::metadata(&path)
+            .map(|m| m.permissions().readonly())
+            .unwrap_or(false);
+        if file_ro {
+            (None, true)
+        } else {
+            match vault::lock::VaultLock::try_acquire(&path)? {
+                Some(lock) => (Some(lock), false),
+                None => (None, true),
             }
-        };
-        let mut vault = unlock_blocking(&path, &password, keyfile_path.as_deref())?;
-        // Re-seal a v3 vault so `.bak` and the file differ only in the slot
-        // opened last (issue #8). Best effort: read-only media still unlock.
-        // A failed refresh leaves `.bak` unrotated; it may still reference
-        // blobs the current data does not (kept after a rekey, issue #325).
-        let mut bak_current = true;
-        if !read_only && vault.is_current_format() {
-            bak_current = vault.refresh(&path).is_ok();
         }
-        // Remove attachment blobs left behind by an interrupted add/delete.
-        if !read_only && bak_current {
-            vault::attachments::gc_orphans(&path, vault.data());
-        }
-        let s = summary(&path, &vault, read_only);
-        state
-            .finish_unlock(
-                ticket,
-                Unlocked {
-                    path: path.clone(),
-                    vault,
-                    lock,
-                    read_only,
-                },
-            )
-            .map_err(|_| {
-                CmdError::new("LOCKED_DURING_UNLOCK", "Vault was locked while opening.")
-            })?;
-        // Best effort: a cancelled Hello prompt only means no quick unlock.
-        hello_arm_after_password_unlock(&app, &path);
-        Ok(s)
+    };
+    let mut vault = open(&path)?;
+    // Re-seal a v3 vault so `.bak` and the file differ only in the slot
+    // opened last (issue #8). Best effort: read-only media still unlock.
+    // A failed refresh leaves `.bak` unrotated; it may still reference
+    // blobs the current data does not (kept after a rekey, issue #325).
+    let mut bak_current = true;
+    if !read_only && vault.is_current_format() {
+        bak_current = vault.refresh(&path).is_ok();
+    }
+    // Remove attachment blobs left behind by an interrupted add/delete.
+    if !read_only && bak_current {
+        vault::attachments::gc_orphans(&path, vault.data());
+    }
+    let s = summary(&path, &vault, read_only);
+    state
+        .finish_unlock(
+            ticket,
+            Unlocked {
+                path: path.clone(),
+                vault,
+                lock,
+                read_only,
+            },
+        )
+        .map_err(|_| CmdError::new("LOCKED_DURING_UNLOCK", "Vault was locked while opening."))?;
+    // Best effort: a cancelled Hello prompt only means no quick unlock.
+    hello_arm_after_password_unlock(app, &path);
+    Ok(s)
+}
+
+/// Unlocks with the master password and a recovery code in place of the
+/// keyfile (issue #243). Frame secrets: password, recovery code. Two Argon2id
+/// runs whatever the outcome; every failure is `WRONG_CREDENTIALS`.
+#[tauri::command]
+async fn unlock_with_recovery(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<VaultSummary, CmdError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Meta {
+        vault_id: Option<String>,
+    }
+    let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 2)?;
+    let code = secrets.pop().expect("two secrets");
+    let password = secrets.pop().expect("two secrets");
+    // A malformed code (bad character, wrong length, checksum) is a typing
+    // mistake, reported before any KDF runs; it says nothing about a vault.
+    let code = crypto::RecoveryCode::parse(
+        std::str::from_utf8(code.as_slice())
+            .map_err(|_| VaultError::from(CryptoError::InvalidRecoveryCode))?,
+    )
+    .map_err(VaultError::from)?;
+    let path = match meta.vault_id {
+        Some(id) => edit_registry(&app, |reg, _| {
+            let p = reg
+                .get(&id)
+                .ok_or(RegistryError::UnknownVault)?
+                .path
+                .clone();
+            reg.select(&id)?;
+            Ok(p)
+        })?,
+        None => selected_vault(&app)?.1,
+    };
+    app.state::<vault::hello::HelloState>()
+        .evict_unless_vault(&hello_vault_id(&path));
+    blocking(move || {
+        unlock_into_state(&app, path, |p| {
+            let bytes = vault::read_vault_file(p)?;
+            Ok(OpenVault::recover(&bytes, password.as_slice(), &code)?)
+        })
     })
     .await
 }
@@ -1574,6 +1691,21 @@ struct RekeyResult {
     summary: VaultSummary,
     /// Full paths of copies that still open with the old credentials.
     undeleted_copies: Vec<String>,
+    /// A newly issued recovery code, shown once (issue #243).
+    recovery_code: Option<String>,
+}
+
+/// What a rekey does with the recovery envelope (issue #243).
+#[derive(Debug, Default, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum RecoveryAction {
+    /// No recovery code (the envelope becomes random bytes).
+    #[default]
+    None,
+    /// Carry the current code over (sent as the third secret).
+    Keep,
+    /// Issue a new code; the old one stops working.
+    New,
 }
 
 /// Rekey (issue #149, docs/FORMAT.md "Vault lifecycle"): change the master
@@ -1594,10 +1726,16 @@ async fn rekey_vault(
         /// Remove `vault.shush.bak` and the pre-migration copies `vault.shush.v<N>.bak`
         /// (they hold the vault under the old credentials).
         delete_bak: bool,
+        /// What happens to the recovery envelope (issue #243).
+        #[serde(default)]
+        recovery: RecoveryAction,
     }
-    let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 2)?;
-    let new_password = secrets.pop().expect("two secrets");
-    let current_password = secrets.pop().expect("two secrets");
+    // Frame secrets: current password, new password, and the current
+    // recovery code (empty unless `recovery` is `keep`).
+    let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 3)?;
+    let carried_code = secrets.pop().expect("three secrets");
+    let new_password = secrets.pop().expect("three secrets");
+    let current_password = secrets.pop().expect("three secrets");
     blocking(move || {
         let suite = CipherSuite::from_id(meta.cipher_id).map_err(VaultError::from)?;
         let current_digest = meta
@@ -1605,6 +1743,29 @@ async fn rekey_vault(
             .as_deref()
             .map(|p| crypto::keyfile::digest_file(Path::new(p)).map_err(keyfile_error))
             .transpose()?;
+        // The recovery choice: a carried-over code is parsed (typos are
+        // reported before any KDF), a new one is generated here and shown once.
+        let carried = match meta.recovery {
+            RecoveryAction::Keep => Some(
+                crypto::RecoveryCode::parse(
+                    std::str::from_utf8(carried_code.as_slice())
+                        .map_err(|_| VaultError::from(CryptoError::InvalidRecoveryCode))?,
+                )
+                .map_err(VaultError::from)?,
+            ),
+            _ => None,
+        };
+        let issued = match meta.recovery {
+            RecoveryAction::New => {
+                Some(crypto::RecoveryCode::generate().map_err(VaultError::from)?)
+            }
+            _ => None,
+        };
+        let choice = match (&carried, &issued) {
+            (Some(c), _) => vault::RecoveryChoice::Keep(c),
+            (_, Some(c)) => vault::RecoveryChoice::New(c),
+            _ => vault::RecoveryChoice::None,
+        };
         let keep_password = new_password.as_slice().is_empty();
         let effective: &[u8] = if keep_password {
             current_password.as_slice()
@@ -1659,6 +1820,7 @@ async fn rekey_vault(
             keyfile: new_digest.as_ref(),
             suite,
             kdf: meta.kdf,
+            recovery: choice,
         };
         let result = (|| {
             let before = app
@@ -1695,6 +1857,7 @@ async fn rekey_vault(
                             .iter()
                             .map(|p| p.to_string_lossy().into_owned())
                             .collect(),
+                        recovery_code: issued.as_ref().map(|c| c.display().to_string()),
                     })
                 })
                 .unwrap_or_else(|| Err(locked()))
@@ -4153,6 +4316,7 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             inspect_keyfile,
             create_vault,
             unlock,
+            unlock_with_recovery,
             reload_vault,
             lock,
             lock_and_forget,
@@ -4543,7 +4707,7 @@ mod tests {
         .unwrap();
         let mut bytes = std::fs::read(&vault_file).unwrap();
         // A payload byte in both slots (the end of a slot is random fill).
-        let fixed = vault::container::FIXED_LEN;
+        let fixed = vault::container::FIXED_LEN_V4;
         let slot_len = (bytes.len() - fixed) / vault::slots::SLOT_COUNT;
         let in_payload = CipherSuite::Aes256Gcm.nonce_len() + vault::slots::SLOT_HEADER_CT_LEN + 10;
         for i in 0..vault::slots::SLOT_COUNT {

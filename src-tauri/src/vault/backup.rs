@@ -82,6 +82,7 @@ pub fn export_bytes(
         BackupCredentials::SameAsVault => {
             let header = Header {
                 kind: FileKind::Backup,
+                envelope: None,
                 ..vault.header().clone()
             };
             container::seal(&header, vault.keys(), &plaintext)
@@ -98,6 +99,7 @@ pub fn export_bytes(
                 keyfile_required: keyfile.is_some(),
                 kdf,
                 salt: kdf::generate_salt()?,
+                envelope: None,
             };
             let master = derive_master_key(password, keyfile, &header.salt, &header.kdf)?;
             container::seal(&header, &VaultKeys::derive(&master), &plaintext)

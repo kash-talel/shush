@@ -13,6 +13,7 @@
 pub mod attachments;
 pub mod backup;
 pub mod container;
+pub mod envelope;
 pub mod hello;
 pub mod hlc;
 pub mod importer;
@@ -33,10 +34,10 @@ use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 use crate::crypto::{
-    derive_master_key, kdf, CipherSuite, CryptoError, KdfParams, KeyfileDigest, SecretBytes,
-    SecretKey, VaultKeys,
+    derive_master_key, kdf, CipherSuite, CryptoError, KdfParams, KeyfileDigest, RecoveryCode,
+    SecretBytes, SecretKey, VaultKeys,
 };
-use container::{FileKind, Header, FORMAT_VERSION, HEADER_LEN};
+use container::{FileKind, Header, HEADER_LEN};
 pub use models::VaultData;
 
 /// Largest decompressed JSON payload accepted (256 MiB).
@@ -110,6 +111,18 @@ pub enum VaultError {
     /// does not hold (docs/FORMAT.md, Vault lifecycle).
     #[error("remove the duress password before changing the vault's credentials")]
     RekeyWithDuress,
+    /// A recovery code needs a keyfile vault: with no keyfile there is no
+    /// keyfile factor to recover (issue #243).
+    #[error("a recovery code needs a vault that uses a keyfile")]
+    RecoveryNeedsKeyfile,
+    /// Recovery was asked of a vault that cannot offer it: an older format or
+    /// no keyfile. Both are visible in the header, so this reveals nothing.
+    #[error("this vault has no recovery envelope")]
+    RecoveryUnavailable,
+    /// The recovery code entered to carry over to the rekeyed vault is not
+    /// the vault's current one.
+    #[error("that is not this vault's current recovery code")]
+    RecoveryCodeMismatch,
     /// An attachment file is damaged or missing its key; a rekey cannot
     /// re-seal it. Names the file so the user can remove it.
     #[error(
@@ -140,6 +153,20 @@ pub struct CreateOptions {
     pub kdf: KdfParams,
 }
 
+/// What a rekey does with the recovery envelope (issue #243). The session
+/// holds neither the code nor the keyfile digest, so every rekey must say.
+#[derive(Clone, Copy)]
+pub enum RecoveryChoice<'a> {
+    /// No recovery code: the envelope becomes random bytes. Also the only
+    /// choice for a vault without a keyfile.
+    None,
+    /// Carry the current code over: it is checked against the current
+    /// envelope, then the envelope is re-sealed under the new credentials.
+    Keep(&'a RecoveryCode),
+    /// Seal a newly issued code; the old one stops working.
+    New(&'a RecoveryCode),
+}
+
 /// What a rekey changes the vault's protection to.
 pub struct RekeyTarget<'a> {
     /// New master password; `None` keeps the current one (with a new salt).
@@ -150,6 +177,8 @@ pub struct RekeyTarget<'a> {
     pub suite: CipherSuite,
     /// New Argon2id parameters.
     pub kdf: KdfParams,
+    /// What happens to the recovery envelope.
+    pub recovery: RecoveryChoice<'a>,
 }
 
 /// A decrypted vault held in memory. Dropping it wipes keys and data.
@@ -178,8 +207,11 @@ struct SlotState {
     /// The other slot, copied verbatim on every save (it cannot be read).
     /// Empty when there is none yet: it is then written as random bytes.
     other: Vec<u8>,
-    /// Current slot size; 0 before the first v3 write.
+    /// Current slot size; 0 before the first v3 / v4 write.
     len: usize,
+    /// Format version of the slot file this state came from (0: none yet).
+    /// A save writes the header's version and keeps the older file first.
+    version: u16,
 }
 
 impl SlotState {
@@ -192,6 +224,7 @@ impl SlotState {
             index: usize::from(b[0] & 1),
             other: Vec::new(),
             len: 0,
+            version: 0,
         })
     }
 }
@@ -237,6 +270,9 @@ pub struct RekeyDerived {
     current: SecretKey,
     new_header: Header,
     new_master: SecretKey,
+    /// `Keep` was asked and the code did not open the current envelope; the
+    /// rekey is refused once the current credentials are known to be right.
+    recovery_mismatch: bool,
 }
 
 /// Runs both Argon2id derivations of a rekey against `before` (from
@@ -248,24 +284,49 @@ pub fn derive_rekey(
     target: &RekeyTarget<'_>,
 ) -> Result<RekeyDerived, VaultError> {
     let current = derive_master_key(current_password, current_keyfile, &before.salt, &before.kdf)?;
-    let new_header = Header {
+    let mut new_header = Header {
         kind: FileKind::Vault,
         suite: target.suite,
         keyfile_required: target.keyfile.is_some(),
         kdf: target.kdf,
         salt: kdf::generate_salt()?,
+        envelope: Some([0u8; container::ENVELOPE_LEN]),
     };
+    let new_password = target.password.unwrap_or(current_password);
     let new_master = derive_master_key(
-        target.password.unwrap_or(current_password),
+        new_password,
         target.keyfile,
         &new_header.salt,
         &new_header.kdf,
     )?;
+    // A rekey always writes v4. The envelope follows the new credentials: a
+    // stale one would still unseal the old keyfile digest.
+    let mut recovery_mismatch = false;
+    let envelope = match (target.recovery, target.keyfile) {
+        (RecoveryChoice::None, _) => envelope::random()?,
+        (_, None) => return Err(VaultError::RecoveryNeedsKeyfile),
+        (RecoveryChoice::New(code), Some(k)) => envelope::seal(&new_header, new_password, code, k)?,
+        (RecoveryChoice::Keep(code), Some(k)) => {
+            let current_ok = match (&before.envelope, current_keyfile) {
+                (Some(_), Some(cur)) => envelope::open(before, current_password, code)
+                    .is_ok_and(|opened| opened.expose() == cur.expose()),
+                _ => false,
+            };
+            if current_ok {
+                envelope::seal(&new_header, new_password, code, k)?
+            } else {
+                recovery_mismatch = true;
+                envelope::random()?
+            }
+        }
+    };
+    new_header.envelope = Some(envelope);
     Ok(RekeyDerived {
         before: before.clone(),
         current,
         new_header,
         new_master,
+        recovery_mismatch,
     })
 }
 
@@ -292,13 +353,32 @@ impl OpenVault {
         keyfile: Option<&KeyfileDigest>,
         options: CreateOptions,
     ) -> Result<Self, VaultError> {
-        let header = Header {
+        Self::create_with_recovery(password, keyfile, options, None)
+    }
+
+    /// [`Self::create`] with an optional recovery code sealed into the
+    /// envelope (issue #243; needs a keyfile). New vaults are format v4: the
+    /// envelope is random bytes when there is no code. Runs Argon2id twice
+    /// with a code.
+    pub fn create_with_recovery(
+        password: &[u8],
+        keyfile: Option<&KeyfileDigest>,
+        options: CreateOptions,
+        recovery: Option<&RecoveryCode>,
+    ) -> Result<Self, VaultError> {
+        let mut header = Header {
             kind: FileKind::Vault,
             suite: options.suite,
             keyfile_required: keyfile.is_some(),
             kdf: options.kdf,
             salt: kdf::generate_salt()?,
+            envelope: Some([0u8; container::ENVELOPE_LEN]),
         };
+        header.envelope = Some(match (recovery, keyfile) {
+            (None, _) => envelope::random()?,
+            (Some(code), Some(k)) => envelope::seal(&header, password, code, k)?,
+            (Some(_), None) => return Err(VaultError::RecoveryNeedsKeyfile),
+        });
         let master = derive_master_key(password, keyfile, &header.salt, &header.kdf)?;
         Ok(Self {
             keys: VaultKeys::derive(&master),
@@ -309,7 +389,7 @@ impl OpenVault {
         })
     }
 
-    /// Decrypts a vault file image (format v3, or legacy v1 / v2).
+    /// Decrypts a vault file image (format v3 / v4, or legacy v1 / v2).
     ///
     /// A v3 file runs Argon2id once and then tries the credentials on every
     /// slot, so it costs the same whichever slot they open (issue #8).
@@ -323,7 +403,7 @@ impl OpenVault {
             return Err(VaultError::WrongKind(header.kind));
         }
         // Structure is checked before the expensive KDF runs.
-        let parsed = if container::read_version(bytes) == FORMAT_VERSION {
+        let parsed = if container::is_slot_version(container::read_version(bytes)) {
             ParsedFile::Slots(slots::parse(bytes)?)
         } else {
             ParsedFile::Single(container::parse(bytes)?)
@@ -346,7 +426,7 @@ impl OpenVault {
         if header.kind != FileKind::Vault {
             return Err(VaultError::WrongKind(header.kind));
         }
-        let parsed = if container::read_version(bytes) == FORMAT_VERSION {
+        let parsed = if container::is_slot_version(container::read_version(bytes)) {
             ParsedFile::Slots(slots::parse(bytes)?)
         } else {
             ParsedFile::Single(container::parse(bytes)?)
@@ -368,6 +448,7 @@ impl OpenVault {
                     index,
                     other: f.slot(1 - index).to_vec(),
                     len: f.slot_len(),
+                    version: container::read_version(bytes),
                 };
                 (plaintext, slot)
             }
@@ -385,6 +466,43 @@ impl OpenVault {
             disk_id: Some(disk_id(bytes)),
             slot,
         })
+    }
+
+    /// Unlocks with a recovery code in place of the keyfile (issue #243):
+    /// the master password is still required. Runs Argon2id **twice, always**:
+    /// once for the envelope's key and once for the normal unlock, with a
+    /// random stand-in digest when the envelope did not open, so a wrong code,
+    /// a wrong password and a duress password all cost the same and fail the
+    /// same way ([`CryptoError::WrongCredentials`]). The unsealed keyfile
+    /// digest is wiped as soon as the second derivation finishes.
+    pub fn recover(bytes: &[u8], password: &[u8], code: &RecoveryCode) -> Result<Self, VaultError> {
+        let header = Header::parse(bytes)?;
+        if header.kind != FileKind::Vault {
+            return Err(VaultError::WrongKind(header.kind));
+        }
+        // Visible in the header, so refusing here leaks nothing.
+        if header.envelope.is_none() || !header.keyfile_required {
+            return Err(VaultError::RecoveryUnavailable);
+        }
+        let parsed = ParsedFile::Slots(slots::parse(bytes)?);
+        let (digest, envelope_ok) = match envelope::open(&header, password, code) {
+            Ok(k) => (k, true),
+            Err(VaultError::Crypto(CryptoError::WrongCredentials)) => {
+                let mut dummy = zeroize::Zeroizing::new([0u8; 32]);
+                crate::crypto::fill_random(dummy.as_mut())?;
+                (KeyfileDigest::from_bytes(&dummy), false)
+            }
+            Err(e) => return Err(e),
+        };
+        let master = derive_master_key(password, Some(&digest), &header.salt, &header.kdf)?;
+        drop(digest);
+        let keys = VaultKeys::derive(&master);
+        drop(master);
+        let opened = Self::open_parsed(bytes, header, parsed, keys);
+        if !envelope_ok {
+            return Err(CryptoError::WrongCredentials.into());
+        }
+        opened
     }
 
     /// Whether `fingerprint` (from [`disk_fingerprint`]) is the file image
@@ -419,7 +537,7 @@ impl OpenVault {
             Slots(slots::SlotFile<'a>),
             Single(container::Sealed<'a>),
         }
-        let parsed = if container::read_version(&bytes) == FORMAT_VERSION {
+        let parsed = if container::is_slot_version(container::read_version(&bytes)) {
             Parsed::Slots(slots::parse(&bytes)?)
         } else {
             Parsed::Single(container::parse(&bytes)?)
@@ -434,6 +552,7 @@ impl OpenVault {
                         index,
                         other: f.slot(1 - index).to_vec(),
                         len: f.slot_len(),
+                        version: container::read_version(&bytes),
                     };
                     Ok((plaintext, slot))
                 }
@@ -512,13 +631,15 @@ impl OpenVault {
         // do not migrate if that copy cannot be made (issue #199).
         // Only the file this vault was loaded from is kept, never a file a
         // concurrent writer put there.
-        if !self.is_current_format() {
+        // A v3 file also gets one when a rekey moves it to v4 (issue #243).
+        let target_version = self.header.format_version();
+        if !self.is_current_format() || self.slot.version < target_version {
             match std::fs::read(path) {
                 Ok(on_disk) => {
                     if Some(disk_id(&on_disk)) != self.disk_id {
                         return Err(VaultError::ChangedOnDisk);
                     }
-                    container::keep_premigration_copy(path, &on_disk)?;
+                    container::keep_premigration_copy(path, &on_disk, target_version)?;
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
@@ -547,6 +668,7 @@ impl OpenVault {
         let f = slots::parse(&bytes)?;
         self.slot.other = f.slot(1 - index).to_vec();
         self.slot.len = f.slot_len();
+        self.slot.version = target_version;
         self.disk_id = Some(disk_id(&bytes));
         Ok(())
     }
@@ -561,8 +683,8 @@ impl OpenVault {
         self.save(path)
     }
 
-    /// Whether the file on disk is already format v3 (legacy files are only
-    /// upgraded by an actual change, not by unlocking).
+    /// Whether the file on disk is already a slot format (v3 or v4; legacy
+    /// files are only upgraded by an actual change, not by unlocking).
     pub fn is_current_format(&self) -> bool {
         self.slot.len != 0
     }
@@ -724,6 +846,9 @@ impl OpenVault {
         {
             return Err(VaultError::Crypto(CryptoError::WrongCredentials));
         }
+        if derived.recovery_mismatch {
+            return Err(VaultError::RecoveryCodeMismatch);
+        }
         let RekeyDerived {
             new_header: header,
             new_master: master,
@@ -853,6 +978,18 @@ pub fn read_header(path: &Path) -> Result<Header, VaultError> {
     Header::parse(&buf)
 }
 
+/// The format version in the header of the vault at `path`, without
+/// checking anything else (issue #243: the UI says when a rekey upgrades it).
+pub fn read_format_version(path: &Path) -> Result<u16, VaultError> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(8);
+    std::fs::File::open(path)?.take(8).read_to_end(&mut buf)?;
+    if buf.len() < 7 {
+        return Err(VaultError::Truncated);
+    }
+    Ok(container::read_version(&buf))
+}
+
 /// Reads a vault file, refusing anything larger than the format allows
 /// before loading it into memory.
 pub fn read_vault_file(path: &Path) -> Result<Vec<u8>, VaultError> {
@@ -870,7 +1007,7 @@ pub fn check_structure(bytes: &[u8]) -> Result<(), VaultError> {
     if header.kind != FileKind::Vault {
         return Err(VaultError::WrongKind(header.kind));
     }
-    if container::read_version(bytes) == FORMAT_VERSION {
+    if container::is_slot_version(container::read_version(bytes)) {
         slots::parse(bytes)?;
     } else {
         container::parse(bytes)?;
@@ -885,10 +1022,21 @@ pub fn create_vault_file(
     keyfile: Option<&KeyfileDigest>,
     options: CreateOptions,
 ) -> Result<OpenVault, VaultError> {
+    create_vault_file_with_recovery(path, password, keyfile, options, None)
+}
+
+/// [`create_vault_file`] with an optional recovery code (issue #243).
+pub fn create_vault_file_with_recovery(
+    path: &Path,
+    password: &[u8],
+    keyfile: Option<&KeyfileDigest>,
+    options: CreateOptions,
+    recovery: Option<&RecoveryCode>,
+) -> Result<OpenVault, VaultError> {
     if path.exists() {
         return Err(VaultError::AlreadyExists);
     }
-    let mut vault = OpenVault::create(password, keyfile, options)?;
+    let mut vault = OpenVault::create_with_recovery(password, keyfile, options, recovery)?;
     vault.save(path)?;
     Ok(vault)
 }
@@ -977,6 +1125,7 @@ pub(crate) fn decode_json<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
     use crate::crypto::keyfile;
+    use container::{FORMAT_VERSION, FORMAT_VERSION_V3};
     use models::{BaseItem, SecureNoteItem, VaultItem};
 
     const FAST: CreateOptions = CreateOptions {
@@ -1485,7 +1634,7 @@ mod tests {
         let mut opened = unlock_file(&path, b"pw").unwrap();
         opened.refresh(&path).unwrap();
         let bytes = read_vault_file(&path).unwrap();
-        assert_eq!(container::read_version(&bytes), FORMAT_VERSION);
+        assert_eq!(container::read_version(&bytes), FORMAT_VERSION_V3);
         assert!(unlock_file(&path, b"pw").is_ok());
         assert_eq!(
             std::fs::read(container::sibling(&path, "bak")).unwrap(),
@@ -1551,7 +1700,7 @@ mod tests {
         opened.refresh(&path).unwrap();
         assert_eq!(
             container::read_version(&std::fs::read(&path).unwrap()),
-            FORMAT_VERSION
+            FORMAT_VERSION_V3
         );
     }
 
@@ -1667,6 +1816,7 @@ mod tests {
             keyfile: None,
             suite: CipherSuite::Aes256Gcm,
             kdf: FAST.kdf,
+            recovery: RecoveryChoice::None,
         };
         let left = v
             .rekey(&path, b"old password", None, &target, true)
@@ -1698,6 +1848,7 @@ mod tests {
             keyfile: Some(&kf),
             suite: CipherSuite::XChaCha20Poly1305,
             kdf: kdf2,
+            recovery: RecoveryChoice::None,
         };
         // Wrong current password changes nothing.
         let before = std::fs::read(&path).unwrap();
@@ -1724,6 +1875,7 @@ mod tests {
             keyfile: None,
             suite: CipherSuite::Aes256Gcm,
             kdf: FAST.kdf,
+            recovery: RecoveryChoice::None,
         };
         v.rekey(&path, b"new password", Some(&kf), &back, true)
             .unwrap();
@@ -1741,6 +1893,7 @@ mod tests {
             keyfile: None,
             suite: CipherSuite::Aes256Gcm,
             kdf: FAST.kdf,
+            recovery: RecoveryChoice::None,
         };
         v.set_duress(&path, b"real pw", b"duress pw", None).unwrap();
         assert_eq!(
@@ -1758,5 +1911,270 @@ mod tests {
         );
         assert_eq!(v.header().salt, salt);
         assert!(unlock_file(&path, b"real pw").is_ok());
+    }
+
+    fn v3_vault(path: &Path, password: &[u8], kf: Option<&KeyfileDigest>) -> OpenVault {
+        // An ordinary save of a header without an envelope writes v3.
+        let mut v = OpenVault::create(password, kf, FAST).unwrap();
+        v.header.envelope = None;
+        v.save(path).unwrap();
+        assert_eq!(container::read_version(&std::fs::read(path).unwrap()), 3);
+        v
+    }
+
+    fn keep_target<'a>(
+        password: Option<&'a [u8]>,
+        kf: Option<&'a KeyfileDigest>,
+        recovery: RecoveryChoice<'a>,
+    ) -> RekeyTarget<'a> {
+        RekeyTarget {
+            password,
+            keyfile: kf,
+            suite: CipherSuite::Aes256Gcm,
+            kdf: FAST.kdf,
+            recovery,
+        }
+    }
+
+    fn unlock_file_kf(path: &Path, pw: &[u8], kf: &KeyfileDigest) -> OpenVault {
+        OpenVault::unlock(&read_vault_file(path).unwrap(), pw, Some(kf)).unwrap()
+    }
+
+    #[test]
+    fn new_vaults_are_v4_and_recover_with_password_and_code() {
+        let kf = keyfile::digest_bytes(b"usb").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let code = RecoveryCode::generate().unwrap();
+        let mut v =
+            create_vault_file_with_recovery(&path, b"real pw", Some(&kf), FAST, Some(&code))
+                .unwrap();
+        v.modify(&path, |d| -> Result<(), VaultError> {
+            d.items.push(note("n", "body"));
+            Ok(())
+        })
+        .unwrap();
+        let bytes = read_vault_file(&path).unwrap();
+        assert_eq!(container::read_version(&bytes), FORMAT_VERSION);
+        let r = OpenVault::recover(&bytes, b"real pw", &code).unwrap();
+        assert_eq!(r.data().items.len(), 1);
+        // The normal unlock still works, and the vault stays v4 on later saves.
+        assert_eq!(
+            unlock_file(&path, b"real pw").err(),
+            Some(VaultError::KeyfileRequired)
+        );
+        unlock_file_kf(&path, b"real pw", &kf)
+            .refresh(&path)
+            .unwrap();
+        assert_eq!(
+            container::read_version(&read_vault_file(&path).unwrap()),
+            FORMAT_VERSION
+        );
+        // The password is still required, and a wrong code fails alike.
+        let wrong = Err(VaultError::Crypto(CryptoError::WrongCredentials));
+        assert_eq!(
+            OpenVault::recover(&bytes, b"other pw", &code).map(drop),
+            wrong
+        );
+        let other = RecoveryCode::generate().unwrap();
+        assert_eq!(
+            OpenVault::recover(&bytes, b"real pw", &other).map(drop),
+            wrong
+        );
+    }
+
+    #[test]
+    fn a_vault_without_a_code_or_keyfile_offers_no_recovery() {
+        let kf = keyfile::digest_bytes(b"usb").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let code = RecoveryCode::generate().unwrap();
+        // v4 with a random envelope: fails like a wrong code, not as "unavailable".
+        let p1 = dir.path().join("a.shush");
+        create_vault_file(&p1, b"pw", Some(&kf), FAST).unwrap();
+        assert_eq!(
+            OpenVault::recover(&read_vault_file(&p1).unwrap(), b"pw", &code).map(drop),
+            Err(VaultError::Crypto(CryptoError::WrongCredentials))
+        );
+        // No keyfile: nothing to recover. A code cannot be set either.
+        let p2 = dir.path().join("b.shush");
+        create_vault_file(&p2, b"pw", None, FAST).unwrap();
+        assert_eq!(
+            OpenVault::recover(&read_vault_file(&p2).unwrap(), b"pw", &code).map(drop),
+            Err(VaultError::RecoveryUnavailable)
+        );
+        assert_eq!(
+            create_vault_file_with_recovery(
+                &dir.path().join("c.shush"),
+                b"pw",
+                None,
+                FAST,
+                Some(&code)
+            )
+            .map(drop),
+            Err(VaultError::RecoveryNeedsKeyfile)
+        );
+        // A v3 file has no envelope.
+        let p3 = dir.path().join("d.shush");
+        v3_vault(&p3, b"pw", Some(&kf));
+        assert_eq!(
+            OpenVault::recover(&read_vault_file(&p3).unwrap(), b"pw", &code).map(drop),
+            Err(VaultError::RecoveryUnavailable)
+        );
+    }
+
+    #[test]
+    fn ordinary_saves_keep_v3_and_a_rekey_migrates_with_a_v3_copy() {
+        let kf = keyfile::digest_bytes(b"usb").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let mut v = v3_vault(&path, b"real pw", Some(&kf));
+        v.set_duress(&path, b"real pw", b"duress pw", Some(&kf))
+            .unwrap();
+        // Unlock re-seal and edits keep a v3 file (and its other slot) as v3.
+        unlock_file_kf(&path, b"duress pw", &kf)
+            .refresh(&path)
+            .unwrap();
+        // The decoy session wrote the file, so the first one reloads.
+        v.reload(&path, Some(b"real pw"), Some(&kf)).unwrap();
+        v.modify(&path, |x| -> Result<(), VaultError> {
+            x.items.push(note("n", "b"));
+            Ok(())
+        })
+        .unwrap();
+        let bytes = read_vault_file(&path).unwrap();
+        assert_eq!(container::read_version(&bytes), 3);
+        assert!(!container::sibling(&path, "v3.bak").exists());
+        assert!(OpenVault::unlock(&bytes, b"duress pw", Some(&kf)).is_ok());
+
+        // A rekey is refused with a duress password (the other slot would die).
+        v.rekey_header(true).unwrap_err();
+        v.clear_duress(&path).unwrap();
+        let before = read_vault_file(&path).unwrap();
+        let code = RecoveryCode::generate().unwrap();
+        let t = keep_target(None, Some(&kf), RecoveryChoice::New(&code));
+        v.rekey(&path, b"real pw", Some(&kf), &t, false).unwrap();
+        let after = read_vault_file(&path).unwrap();
+        assert_eq!(container::read_version(&after), FORMAT_VERSION);
+        assert_eq!(
+            std::fs::read(container::sibling(&path, "v3.bak")).unwrap(),
+            before,
+            "the v3 file is kept first"
+        );
+        assert_eq!(
+            OpenVault::recover(&after, b"real pw", &code)
+                .unwrap()
+                .data()
+                .items
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn rekey_reseals_the_envelope_with_the_new_credentials() {
+        let kf = keyfile::digest_bytes(b"usb").unwrap();
+        let kf2 = keyfile::digest_bytes(b"new usb").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let code = RecoveryCode::generate().unwrap();
+        let mut v = create_vault_file_with_recovery(&path, b"pw one", Some(&kf), FAST, Some(&code))
+            .unwrap();
+        let bytes = |p: &Path| read_vault_file(p).unwrap();
+
+        // A wrong carry-over code is refused after the credentials check.
+        let other = RecoveryCode::generate().unwrap();
+        let t = keep_target(Some(b"pw two"), Some(&kf2), RecoveryChoice::Keep(&other));
+        assert_eq!(
+            v.rekey(&path, b"pw one", Some(&kf), &t, false).err(),
+            Some(VaultError::RecoveryCodeMismatch)
+        );
+        let t = keep_target(Some(b"pw two"), Some(&kf2), RecoveryChoice::Keep(&code));
+        assert_eq!(
+            v.rekey(&path, b"nope", Some(&kf), &t, false).err(),
+            Some(VaultError::Crypto(CryptoError::WrongCredentials)),
+            "a wrong password is reported as such, not as a code problem"
+        );
+        assert!(OpenVault::recover(&bytes(&path), b"pw one", &code).is_ok());
+
+        // Carry the code over to a new password and keyfile.
+        v.rekey(&path, b"pw one", Some(&kf), &t, true).unwrap();
+        let b = bytes(&path);
+        assert!(OpenVault::recover(&b, b"pw two", &code).is_ok());
+        assert!(OpenVault::recover(&b, b"pw one", &code).is_err());
+        assert!(OpenVault::unlock(&b, b"pw two", Some(&kf2)).is_ok());
+        assert!(OpenVault::unlock(&b, b"pw two", Some(&kf)).is_err());
+
+        // Issue a new code: the old one stops working.
+        let fresh = RecoveryCode::generate().unwrap();
+        let t = keep_target(None, Some(&kf2), RecoveryChoice::New(&fresh));
+        v.rekey(&path, b"pw two", Some(&kf2), &t, true).unwrap();
+        let b = bytes(&path);
+        assert!(OpenVault::recover(&b, b"pw two", &fresh).is_ok());
+        assert!(OpenVault::recover(&b, b"pw two", &code).is_err());
+
+        // A KDF / cipher change re-wraps the envelope under the new parameters.
+        let kdf2 = KdfParams {
+            mem_kib: 2048,
+            iterations: 2,
+            parallelism: 1,
+        };
+        let t = RekeyTarget {
+            suite: CipherSuite::XChaCha20Poly1305,
+            kdf: kdf2,
+            ..keep_target(None, Some(&kf2), RecoveryChoice::Keep(&fresh))
+        };
+        v.rekey(&path, b"pw two", Some(&kf2), &t, true).unwrap();
+        let r = OpenVault::recover(&bytes(&path), b"pw two", &fresh).unwrap();
+        assert_eq!(r.header().kdf, kdf2);
+
+        // Clearing the code, and removing the keyfile, leave random envelopes.
+        let t = keep_target(None, Some(&kf2), RecoveryChoice::None);
+        v.rekey(&path, b"pw two", Some(&kf2), &t, true).unwrap();
+        assert!(OpenVault::recover(&bytes(&path), b"pw two", &fresh).is_err());
+        let t = keep_target(None, None, RecoveryChoice::None);
+        v.rekey(&path, b"pw two", Some(&kf2), &t, true).unwrap();
+        assert_eq!(
+            OpenVault::recover(&bytes(&path), b"pw two", &fresh).map(drop),
+            Err(VaultError::RecoveryUnavailable)
+        );
+        // A code cannot be set on a vault that ends up without a keyfile.
+        let t = keep_target(None, None, RecoveryChoice::New(&fresh));
+        assert_eq!(
+            v.rekey(&path, b"pw two", None, &t, true).err(),
+            Some(VaultError::RecoveryNeedsKeyfile)
+        );
+    }
+
+    #[test]
+    fn recovery_follows_the_real_password_only_and_duress_blocks_changes() {
+        let kf = keyfile::digest_bytes(b"usb").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let code = RecoveryCode::generate().unwrap();
+        let mut v =
+            create_vault_file_with_recovery(&path, b"real pw", Some(&kf), FAST, Some(&code))
+                .unwrap();
+        v.set_duress(&path, b"real pw", b"duress pw", Some(&kf))
+            .unwrap();
+        let bytes = read_vault_file(&path).unwrap();
+        // The real vault opens with the code; the duress password with the code
+        // fails like a wrong code.
+        assert!(OpenVault::recover(&bytes, b"real pw", &code).is_ok());
+        assert_eq!(
+            OpenVault::recover(&bytes, b"duress pw", &code).map(drop),
+            Err(VaultError::Crypto(CryptoError::WrongCredentials))
+        );
+        // Setting, replacing or clearing the code is a rekey: refused.
+        let fresh = RecoveryCode::generate().unwrap();
+        let t = keep_target(None, Some(&kf), RecoveryChoice::New(&fresh));
+        assert_eq!(
+            v.rekey(&path, b"real pw", Some(&kf), &t, false).err(),
+            Some(VaultError::RekeyWithDuress)
+        );
+        // The decoy's saves keep the envelope: the code still works afterwards.
+        unlock_file_kf(&path, b"duress pw", &kf)
+            .refresh(&path)
+            .unwrap();
+        assert!(OpenVault::recover(&read_vault_file(&path).unwrap(), b"real pw", &code).is_ok());
     }
 }

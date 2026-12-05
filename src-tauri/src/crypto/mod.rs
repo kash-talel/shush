@@ -26,11 +26,13 @@ pub mod cipher;
 pub mod generator;
 pub mod kdf;
 pub mod keyfile;
+pub mod recovery;
 pub mod zeroize_guard;
 
 pub use cipher::{CipherSuite, SealedBox, VaultKeys};
 pub use kdf::{derive_master_key, KdfParams, SALT_LEN};
 pub use keyfile::KeyfileDigest;
+pub use recovery::RecoveryCode;
 pub use zeroize_guard::{SecretBytes, SecretKey, KEY_LEN};
 
 /// Every failure the crypto engine can report.
@@ -73,6 +75,9 @@ pub enum CryptoError {
     /// The payload failed to authenticate: corrupt or tampered data.
     #[error("authentication failed: data is corrupt or has been tampered with")]
     AuthenticationFailed,
+    /// A recovery code is malformed or its checksum group is wrong (issue #243).
+    #[error("the recovery code is not valid: check it for typing mistakes")]
+    InvalidRecoveryCode,
     /// The keyfile contains no bytes.
     #[error("keyfile is empty")]
     EmptyKeyfile,

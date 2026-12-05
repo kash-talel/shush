@@ -24,6 +24,7 @@
     "allow-inspect-keyfile",
     "allow-create-vault",
     "allow-unlock",
+    "allow-unlock-with-recovery",
     "allow-reload-vault",
     "allow-lock",
     "allow-lock-and-forget",
