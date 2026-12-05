@@ -5,6 +5,7 @@
   import Spindle from "./Spindle.svelte";
   import PasswordField from "./PasswordField.svelte";
   import KeyfileAttach from "./KeyfileAttach.svelte";
+  import RecoveryCodeShow from "./RecoveryCodeShow.svelte";
   import {
     createVault,
     formatKdf,
@@ -44,6 +45,10 @@
   let existing = $state<{ path: string; info: KeyfileInfo } | null>(null);
   let cipherId = $state(0x01);
   let acknowledged = $state(false);
+  // Optional recovery code for the keyfile (issue #243). Off by default.
+  let wantRecovery = $state(false);
+  // Held only while the one-time code screen is up.
+  let issued = $state<{ summary: VaultSummary; code: string } | null>(null);
   let busy = $state(false);
   let error = $state<CmdError | null>(null);
   let passwordInput: HTMLInputElement | undefined = $state();
@@ -104,7 +109,20 @@
     error = null;
     let summary: VaultSummary | null = null;
     try {
-      summary = await createVault(password, keyfileChoice(), cipherId, target);
+      const { recovery_code, ...rest } = await createVault(
+        password,
+        keyfileChoice(),
+        cipherId,
+        target,
+        wantRecovery && mode !== "none",
+      );
+      summary = rest;
+      if (recovery_code) {
+        // The vault exists now; the code is shown before the dashboard opens.
+        password = confirm = "";
+        issued = { summary: rest, code: recovery_code };
+        summary = null;
+      }
     } catch (e) {
       error = toCmdError(e);
     } finally {
@@ -117,6 +135,12 @@
     }
     await tick();
     passwordInput?.focus();
+  }
+
+  function codeDone() {
+    const done = issued?.summary;
+    issued = null;
+    if (done) oncreated(done);
   }
 
   onMount(() => passwordInput?.focus());
@@ -153,6 +177,9 @@
       </div>
     </header>
 
+    {#if issued}
+      <RecoveryCodeShow code={issued.code} ondone={codeDone} />
+    {:else}
     <form class="flex flex-col gap-3.5" onsubmit={submit} novalidate>
       <div>
         <PasswordField
@@ -265,6 +292,14 @@
               Keep a second copy on other media. If the keyfile is lost or changed the vault is lost, even with the right password.
             </span>
           </p>
+          <label class="mt-2 flex cursor-pointer items-start gap-2 text-[11px] leading-4 text-zinc-400">
+            <input type="checkbox" bind:checked={wantRecovery} disabled={busy} class="mt-0.5 accent-crimson" />
+            <span>
+              Also issue a <span class="text-zinc-100">recovery code</span>: a one-time code, shown once, that can stand in for a
+              lost keyfile (the master password is still needed). Anyone holding the vault file, your password and the code
+              can open the vault without the keyfile, so keep the code on paper, away from both.
+            </span>
+          </label>
         {/if}
       </fieldset>
 
@@ -314,5 +349,6 @@
         {/if}
       </button>
     </form>
+    {/if}
   </div>
 </section>

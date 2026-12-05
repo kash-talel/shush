@@ -78,6 +78,12 @@ impl KeyfileDigest {
         &self.0
     }
 
+    /// Wraps raw digest bytes (the keyfile digest unsealed from a recovery
+    /// envelope, or a random stand-in of the same size, issue #243).
+    pub(crate) fn from_bytes(bytes: &[u8; KEY_LEN]) -> Self {
+        Self(*bytes)
+    }
+
     fn from_hasher(hasher: Sha256) -> Self {
         let mut out = Self([0u8; KEY_LEN]);
         hasher.finalize_into((&mut out.0).into());

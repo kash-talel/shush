@@ -2,6 +2,7 @@
   import { KeyRound, LoaderCircle, TriangleAlert } from "@lucide/svelte";
   import PasswordField from "./PasswordField.svelte";
   import KeyfileAttach from "./KeyfileAttach.svelte";
+  import RecoveryCodeShow from "./RecoveryCodeShow.svelte";
   import {
     appInfo,
     duressStatus,
@@ -12,6 +13,7 @@
     type CmdError,
     type KdfParams,
     type KeyfileInfo,
+    type RecoveryAction,
     type VaultSummary,
   } from "../tauri-bridge";
 
@@ -33,6 +35,14 @@
   let cipherId = $state(1);
   let kdf = $state<KdfParams>({ mem_kib: 65536, iterations: 3, parallelism: 4 });
   let deleteBak = $state(true);
+  // Recovery code (issue #243). The session holds neither the code nor the keyfile digest, so
+  // every change says what happens to it: remove, carry the current one over, or issue a new one.
+  // No default: a preselected "none" would silently remove an existing code.
+  let recovery = $state<RecoveryAction | null>(null);
+  let carriedCode = $state("");
+  let formatVersion = $state<number | null>(null);
+  // Held only while the one-time code screen is up.
+  let issuedCode = $state<string | null>(null);
   let busy = $state(false);
   let armed = $state(false);
   let result = $state<string | null>(null);
@@ -46,6 +56,7 @@
       keyfileRequired = status.keyfile_required ?? false;
       cipherId = status.cipher?.id ?? info.default_cipher.id;
       kdf = status.kdf ?? info.default_kdf;
+      formatVersion = status.format_version;
       duress = d;
     } catch (e) {
       error = toCmdError(e);
@@ -60,10 +71,17 @@
   const keyfileOk = $derived(
     (!keyfileRequired || currentKeyfile !== null) && (keyfileMode !== "replace" || newKeyfile !== null),
   );
+  // Only a vault that keeps or gains a keyfile has a keyfile factor to recover.
+  const willHaveKeyfile = $derived(keyfileMode === "replace" || (keyfileRequired && keyfileMode === "keep"));
+  const effectiveRecovery = $derived<RecoveryAction | null>(willHaveKeyfile ? recovery : "none");
+  // Only a v4 keyfile vault that keeps its keyfile can have a current code to carry over.
+  const canKeep = $derived((formatVersion ?? 0) >= 4 && keyfileRequired);
   const canApply = $derived(
     current.length > 0 &&
       password === confirm &&
       keyfileOk &&
+      effectiveRecovery !== null &&
+      (effectiveRecovery !== "keep" || (canKeep && carriedCode.trim().length > 0)) &&
       (!(keyfileRequired && keyfileMode === "remove") || password.length >= 8),
   );
 
@@ -75,7 +93,7 @@
   }
 
   async function apply() {
-    if (!canApply) return;
+    if (!canApply || effectiveRecovery === null) return;
     if (!armed) {
       // The duress card beside this one may have changed it since mount.
       try {
@@ -99,8 +117,12 @@
         cipherId,
         kdf,
         deleteBak,
-      });
+        recovery: effectiveRecovery,
+      }, effectiveRecovery === "keep" ? carriedCode : "");
       undeleted = done.undeleted_copies;
+      issuedCode = done.recovery_code;
+      carriedCode = "";
+      recovery = null;
       result =
         undeleted.length > 0
           ? "Credentials changed, but some old backup copies could not be deleted (listed below). Exported backups also still open with the old password."
@@ -165,6 +187,40 @@
     {/if}
   </fieldset>
 
+  {#if willHaveKeyfile}
+    <fieldset class="flex flex-col gap-1.5 text-xs text-zinc-300">
+      <legend class="mb-1 text-xs font-medium text-zinc-400">Recovery code <span class="spec">choose one</span></legend>
+      <label class="flex items-start gap-2">
+        <input type="radio" bind:group={recovery} value="none" onchange={reset} class="mt-0.5" />
+        <span>No recovery code (removes an existing one)</span>
+      </label>
+      {#if canKeep}
+        <label class="flex items-start gap-2">
+          <input type="radio" bind:group={recovery} value="keep" onchange={reset} class="mt-0.5" />
+          <span>Keep my current recovery code (enter it below)</span>
+        </label>
+      {/if}
+      <label class="flex items-start gap-2">
+        <input type="radio" bind:group={recovery} value="new" onchange={reset} class="mt-0.5" />
+        <span>Issue a new recovery code (any old one stops working)</span>
+      </label>
+      {#if recovery === "keep" && canKeep}
+        <PasswordField id="rekey-recovery" label="Current recovery code" autocomplete="off" placeholder="XXXX-XXXX-…" bind:value={carriedCode} oninput={reset} />
+      {/if}
+      <p class="text-[11px] leading-4 text-zinc-500">
+        A recovery code can stand in for a lost keyfile; the master password is still needed. Anyone holding the vault file,
+        your password and the code can open the vault without the keyfile. To add, replace or remove a code without
+        changing anything else, leave the new password empty.
+      </p>
+    </fieldset>
+  {/if}
+  {#if formatVersion !== null && formatVersion < 4}
+    <p class="text-[11px] leading-4 text-caution" role="note">
+      This vault file uses an older format. Any change here upgrades it, so older shush versions can no longer open it; the old
+      file is kept as <span class="font-mono">vault.shush.v{formatVersion}.bak</span> until you delete the old backup copies.
+    </p>
+  {/if}
+
   <label class="flex flex-col gap-1 text-xs text-zinc-300">
     Cipher
     <select bind:value={cipherId} onchange={reset} class="h-9 rounded-[4px] border border-hairline bg-surface px-2">
@@ -187,6 +243,14 @@
     </p>
   {/if}
   {#if result}<p class="text-xs text-uv" role="status">{result}</p>{/if}
+  {#if issuedCode}
+    <RecoveryCodeShow
+      code={issuedCode}
+      ondone={() => {
+        issuedCode = null;
+      }}
+    />
+  {/if}
   {#if undeleted.length > 0}
     <div class="text-xs text-caution" role="alert">
       <p>These files still open with the old credentials. Close whatever holds them (antivirus, a sync client) and delete them by hand:</p>

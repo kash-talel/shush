@@ -14,6 +14,7 @@
     helloUnlock,
     toCmdError,
     unlock,
+    unlockWithRecovery,
     type AutoLockReason,
     type CmdError,
     type KeyfileInfo,
@@ -40,6 +41,9 @@
 
   let password = $state("");
   let keyfile = $state<{ path: string; info: KeyfileInfo } | null>(null);
+  // A recovery code stands in for a lost keyfile (issue #243); the password is still needed.
+  let useRecovery = $state(false);
+  let recoveryCode = $state("");
   let busy = $state(false);
   // Seeded once from the header check; the screen re-mounts after every lock.
   let error = $state<CmdError | null>(untrack(() => vault.error));
@@ -53,16 +57,21 @@
   const spin = $derived(busy ? "fast" : unsealed ? "idle" : "off");
 
   const keyfileRequired = $derived(vault.keyfile_required === true);
+  const recoveryAvailable = $derived(keyfileRequired && vault.recovery_available === true);
   const unreadable = $derived(vault.error !== null);
   // Keyfile problems are shown in the shared slot but must not blame the password field.
   const passwordError = $derived(
     error !== null &&
       !error.code.startsWith("KEYFILE") &&
       !error.code.startsWith("HELLO_") &&
+      !error.code.startsWith("RECOVERY_") &&
       error.code !== "VAULT_UNREADABLE",
   );
   const canSubmit = $derived(
-    !busy && !unreadable && password.length > 0 && (!keyfileRequired || keyfile !== null),
+    !busy &&
+      !unreadable &&
+      password.length > 0 &&
+      (useRecovery ? recoveryCode.trim().length > 0 : !keyfileRequired || keyfile !== null),
   );
   const cut = $derived(Math.max(vault.path.lastIndexOf("\\"), vault.path.lastIndexOf("/")));
 
@@ -139,14 +148,22 @@
     error = null;
     let summary: VaultSummary | null = null;
     try {
-      summary = await unlock(password, keyfile?.path ?? null, vault.id);
+      if (useRecovery) {
+        summary = await unlockWithRecovery(password, recoveryCode, vault.id);
+      } else {
+        summary = await unlock(password, keyfile?.path ?? null, vault.id);
+      }
     } catch (e) {
       error = toCmdError(e);
+      if (useRecovery && error.code === "WRONG_CREDENTIALS") {
+        error = { code: error.code, message: "Wrong master password or recovery code." };
+      }
     } finally {
       busy = false;
     }
     if (summary) {
       password = "";
+      recoveryCode = "";
       onunlocked(summary);
       return;
     }
@@ -171,6 +188,8 @@
     shudder = false;
     password = "";
     keyfile = null;
+    recoveryCode = "";
+    useRecovery = false;
     if (error?.code !== "VAULT_UNREADABLE") {
       error = null;
     }
@@ -322,7 +341,34 @@
             oninput={() => (error = null)}
           />
 
-          {#if keyfileRequired}
+          {#if keyfileRequired && useRecovery}
+            <div>
+              <PasswordField
+                id="recovery-code"
+                label="Recovery code"
+                autocomplete="off"
+                placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                bind:value={recoveryCode}
+                disabled={busy || unreadable}
+                oninput={() => (error = null)}
+              />
+              <p class="mt-1.5 text-[11px] leading-4 text-zinc-500">
+                Stands in for the keyfile only; the master password is still required.
+              </p>
+              <button
+                type="button"
+                class="mt-1 text-[11px] text-zinc-400 underline hover:text-zinc-100"
+                disabled={busy}
+                onclick={() => {
+                  useRecovery = false;
+                  recoveryCode = "";
+                  error = null;
+                }}
+              >
+                Use the keyfile instead
+              </button>
+            </div>
+          {:else if keyfileRequired}
             <div>
               <span class="mb-1.5 flex items-baseline justify-between text-xs font-medium text-zinc-300">
                 Keyfile <span class="spec text-caution!">required for this vault</span>
@@ -335,6 +381,20 @@
                 onerror={(e) => (error = e)}
                 onchange={() => passwordInput?.focus()}
               />
+              {#if recoveryAvailable}
+                <button
+                  type="button"
+                  class="mt-1.5 text-[11px] text-zinc-400 underline hover:text-zinc-100"
+                  disabled={busy || unreadable}
+                  onclick={() => {
+                    useRecovery = true;
+                    keyfile = null;
+                    error = null;
+                  }}
+                >
+                  Lost the keyfile? Use a recovery code
+                </button>
+              {/if}
             </div>
           {/if}
 

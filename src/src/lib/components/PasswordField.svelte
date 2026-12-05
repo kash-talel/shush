@@ -20,7 +20,7 @@
     value?: string;
     invalid?: boolean;
     disabled?: boolean;
-    autocomplete?: "current-password" | "new-password";
+    autocomplete?: "current-password" | "new-password" | "off";
     placeholder?: string;
     describedby?: string;
     input?: HTMLInputElement;

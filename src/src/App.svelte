@@ -39,6 +39,8 @@
       unlocked: false,
       read_only: false,
       keyfile_required: null,
+      recovery_available: false,
+      format_version: null,
       cipher: null,
       kdf: null,
       error: null,

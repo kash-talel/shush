@@ -20,6 +20,7 @@ const COMMANDS: &[&str] = &[
     "inspect_keyfile",
     "create_vault",
     "unlock",
+    "unlock_with_recovery",
     "reload_vault",
     "lock",
     "lock_and_forget",

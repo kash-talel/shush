@@ -130,7 +130,11 @@
         </div>
         <div>
           <span class="text-zinc-500 print:text-zinc-700">Format:</span>
-          <span class="ml-1 text-zinc-300 print:text-black">Format v3 (Dual Padded Slots)</span>
+          <span class="ml-1 text-zinc-300 print:text-black">{#if status?.format_version == null}Unknown{:else}Format v{status.format_version} ({status.format_version >= 4
+              ? "Dual Padded Slots + Recovery Envelope"
+              : status.format_version === 3
+                ? "Dual Padded Slots"
+                : "Single Payload"}){/if}</span>
         </div>
         <div>
           <span class="text-zinc-500 print:text-zinc-700">Cipher Suite:</span>

@@ -47,8 +47,14 @@ use super::VaultError;
 pub const MAGIC_VAULT: [u8; 5] = *b"SHUSH";
 /// Magic for `.shushbackup` files (spec §9.1).
 pub const MAGIC_BACKUP: [u8; 5] = *b"SHBKP";
-/// The vault format version this build writes (two slots, [`super::slots`]).
-pub const FORMAT_VERSION: u16 = 3;
+/// The newest vault format version this build writes and reads: two slots
+/// plus the recovery envelope (issue #243, [`super::envelope`]). New vaults
+/// are created in it.
+pub const FORMAT_VERSION: u16 = 4;
+/// Two slots without a recovery envelope (issue #8). Still read and written:
+/// an ordinary save keeps a v3 file as v3, because moving to v4 changes the
+/// header both slots authenticate (docs/FORMAT.md "Recovery envelope").
+pub const FORMAT_VERSION_V3: u16 = 3;
 /// The single-payload format version this module writes (backups) and reads.
 pub const FORMAT_VERSION_V2: u16 = 2;
 /// The legacy format version this build still reads (static payload key).
@@ -67,6 +73,24 @@ const OFF_SALT: usize = 0x15;
 const OFF_CANARY_NONCE: usize = 0x35;
 /// Length of the fixed header fields shared by every version (MAGIC..KDF_SALT).
 pub const FIXED_LEN: usize = OFF_CANARY_NONCE;
+/// Length of the recovery envelope of a v4 header.
+pub const ENVELOPE_LEN: usize = 104;
+/// Length of the fixed header of a v4 file: the shared fields plus the envelope.
+pub const FIXED_LEN_V4: usize = FIXED_LEN + ENVELOPE_LEN;
+
+/// Length of the fixed header (the AAD of every slot) of slot-format `version`.
+pub const fn fixed_len_for(version: u16) -> usize {
+    if version >= FORMAT_VERSION {
+        FIXED_LEN_V4
+    } else {
+        FIXED_LEN
+    }
+}
+
+/// Whether `version` is a two-slot format (v3 or later).
+pub const fn is_slot_version(version: u16) -> bool {
+    version >= FORMAT_VERSION_V3
+}
 const OFF_CANARY_CT: usize = 0x4D;
 /// End of the canary block; v1 and v2 share every byte before this.
 const OFF_CANARY_END: usize = 0x6E;
@@ -156,6 +180,10 @@ pub struct Header {
     pub kdf: KdfParams,
     /// Argon2id salt.
     pub salt: [u8; SALT_LEN],
+    /// The recovery envelope of a v4 file (issue #243); `None` for v3 and
+    /// older files and for backups. Present in every v4 file: random bytes
+    /// when no recovery code is set.
+    pub envelope: Option<[u8; ENVELOPE_LEN]>,
 }
 
 impl Header {
@@ -176,6 +204,36 @@ impl Header {
         b[OFF_PAR..OFF_SALT].copy_from_slice(&self.kdf.parallelism.to_le_bytes());
         b[OFF_SALT..OFF_CANARY_NONCE].copy_from_slice(&self.salt);
         b
+    }
+
+    /// The slot-format version this header is written as: 4 with an envelope,
+    /// otherwise 3. (Single-payload files and backups never use this.)
+    pub fn format_version(&self) -> u16 {
+        if self.envelope.is_some() {
+            FORMAT_VERSION
+        } else {
+            FORMAT_VERSION_V3
+        }
+    }
+
+    /// The fixed header of a slot-format file: the AAD every slot binds. The
+    /// shared fields, then the envelope of a v4 file.
+    pub(crate) fn slot_fixed(&self) -> Vec<u8> {
+        let mut v = self.fixed_bytes(self.format_version()).to_vec();
+        if let Some(e) = &self.envelope {
+            v.extend_from_slice(e);
+        }
+        v
+    }
+
+    /// The AAD of the recovery envelope: the fixed header with the envelope's
+    /// own bytes zeroed, then `"R"`.
+    pub(crate) fn envelope_aad(&self) -> Vec<u8> {
+        let mut h = self.clone();
+        h.envelope = Some([0u8; ENVELOPE_LEN]);
+        let mut v = h.slot_fixed();
+        v.push(b'R');
+        v
     }
 
     /// Parses and validates the fixed header fields. Cheap, and needs no key,
@@ -211,12 +269,24 @@ impl Header {
         kdf.validate()?;
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&bytes[OFF_SALT..OFF_CANARY_NONCE]);
+        let envelope = if version >= FORMAT_VERSION {
+            let end = FIXED_LEN_V4;
+            if bytes.len() < end {
+                return Err(VaultError::Truncated);
+            }
+            let mut e = [0u8; ENVELOPE_LEN];
+            e.copy_from_slice(&bytes[OFF_CANARY_NONCE..end]);
+            Some(e)
+        } else {
+            None
+        };
         Ok(Self {
             kind,
             suite,
             keyfile_required: flags & FLAG_KEYFILE != 0,
             kdf,
             salt,
+            envelope,
         })
     }
 }
@@ -447,14 +517,18 @@ fn write_atomic_inner(
 /// caller loaded. An existing copy with the same bytes is kept; a different
 /// one (an older generation, e.g. after a rollback and a second update) is
 /// replaced atomically by this newer old-format file. Does nothing when the
-/// file is already current. Any failure is returned and the caller must not
+/// file is already at `target_version`, the version about to be written. Any failure is returned and the caller must not
 /// migrate.
-pub fn keep_premigration_copy(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+pub fn keep_premigration_copy(
+    path: &Path,
+    bytes: &[u8],
+    target_version: u16,
+) -> Result<(), VaultError> {
     if bytes.len() <= OFF_VERSION + 1 {
         return Ok(());
     }
     let version = read_version(bytes);
-    if version >= FORMAT_VERSION {
+    if version >= target_version {
         return Ok(());
     }
     let copy = sibling(path, &format!("v{version}.bak"));
@@ -548,6 +622,7 @@ mod tests {
             keyfile_required: true,
             kdf: KdfParams::INTERACTIVE,
             salt: [9u8; SALT_LEN],
+            envelope: None,
         }
     }
 

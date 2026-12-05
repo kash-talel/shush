@@ -36,6 +36,10 @@ export interface VaultStatus {
   unlocked: boolean;
   read_only: boolean;
   keyfile_required: boolean | null;
+  /** The file is format v4 and uses a keyfile, so a recovery code may stand in for it (issue #243). */
+  recovery_available: boolean;
+  /** Header format version; 4 carries the recovery envelope. */
+  format_version: number | null;
   cipher: CipherInfo | null;
   kdf: KdfParams | null;
   error: CmdError | null;
@@ -93,12 +97,16 @@ export const vaultStatus = () => invoke<VaultStatus>("vault_status");
 export const discardVaultSibling = (file: string) =>
   invoke<void>("discard_vault_sibling", { file });
 export const inspectKeyfile = (path: string) => invoke<KeyfileInfo>("inspect_keyfile", { path });
+/** The new vault, plus the recovery code when one was asked for (shown once, never stored). */
+export type CreateResult = VaultSummary & { recovery_code: string | null };
+
 export const createVault = (
   password: string,
   keyfile: KeyfileChoice,
   cipherId: number,
   target: NewVaultTarget | null = null,
-) => invokeWithSecrets<VaultSummary>("create_vault", { keyfile, cipherId, target }, [password]);
+  recoveryCode = false,
+) => invokeWithSecrets<CreateResult>("create_vault", { keyfile, cipherId, target, recoveryCode }, [password]);
 
 /**
  * Binary framing for commands that carry passwords (issue #115), all lengths u32 LE:
@@ -190,6 +198,13 @@ export function encodeUnlockPayload(
 
 export const unlock = (password: string, keyfilePath: string | null, vaultId: string | null) =>
   invoke<VaultSummary>("unlock", encodeUnlockPayload(password, keyfilePath, vaultId));
+/**
+ * Unlocks with the master password and a recovery code instead of the keyfile (issue #243).
+ * Both travel as secrets (issue #115). A malformed code fails with `RECOVERY_CODE_INVALID`
+ * before any key derivation; anything else wrong is `WRONG_CREDENTIALS`.
+ */
+export const unlockWithRecovery = (password: string, recoveryCode: string, vaultId: string | null) =>
+  invokeWithSecrets<VaultSummary>("unlock_with_recovery", { vaultId }, [password, recoveryCode]);
 /** Reloads the active vault from disk without locking (issue #49).
  *  `keepOrphans` keeps unreferenced attachment files (reload after a sync, issue #113). */
 export const reloadVault = (password?: string, keyfilePath?: string, keepOrphans = false) =>
@@ -548,17 +563,30 @@ export interface RekeyRequest {
   kdf: KdfParams;
   /** Also delete `vault.shush.bak` and any `vault.shush.v<N>.bak`, which hold the vault under the old credentials. */
   deleteBak: boolean;
+  /**
+   * What happens to the recovery envelope (issue #243): `none` removes any recovery code,
+   * `keep` carries the current code over (pass it as `currentRecoveryCode`), `new` issues one.
+   */
+  recovery: RecoveryAction;
 }
+
+export type RecoveryAction = "none" | "keep" | "new";
 
 export interface RekeyResult {
   summary: VaultSummary;
   /** Old backup copies that could not be deleted and still open with the old credentials. */
   undeleted_copies: string[];
+  /** A newly issued recovery code: show it once, then drop it. */
+  recovery_code: string | null;
 }
 
 /** Changes password, keyfile, cipher or KDF; an empty `newPassword` keeps the current one. */
-export const rekeyVault = (currentPassword: string, newPassword: string, req: RekeyRequest) =>
-  invokeWithSecrets<RekeyResult>("rekey_vault", req, [currentPassword, newPassword]);
+export const rekeyVault = (
+  currentPassword: string,
+  newPassword: string,
+  req: RekeyRequest,
+  currentRecoveryCode = "",
+) => invokeWithSecrets<RekeyResult>("rekey_vault", req, [currentPassword, newPassword, currentRecoveryCode]);
 
 // ---- browser bridge (issue #52) -------------------------------------------------
 

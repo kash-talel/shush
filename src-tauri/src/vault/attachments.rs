@@ -660,6 +660,7 @@ mod tests {
         let target = crate::vault::RekeyTarget {
             password: Some(b"fresh pw"),
             keyfile: None,
+            recovery: crate::vault::RecoveryChoice::None,
             suite: CipherSuite::XChaCha20Poly1305,
             kdf: KdfParams {
                 mem_kib: 1024,
@@ -697,6 +698,7 @@ mod tests {
         let target = crate::vault::RekeyTarget {
             password: Some(b"fresh pw"),
             keyfile: None,
+            recovery: crate::vault::RecoveryChoice::None,
             suite: CipherSuite::XChaCha20Poly1305,
             kdf: KdfParams {
                 mem_kib: 1024,
@@ -720,6 +722,7 @@ mod tests {
         let target = crate::vault::RekeyTarget {
             password: Some(b"fresh pw"),
             keyfile: None,
+            recovery: crate::vault::RecoveryChoice::None,
             suite: CipherSuite::XChaCha20Poly1305,
             kdf: KdfParams {
                 mem_kib: 1024,

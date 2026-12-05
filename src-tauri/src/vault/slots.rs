@@ -30,11 +30,12 @@ use crate::crypto::cipher::{self, CANARY_PLAINTEXT, MAX_NONCE_LEN, SAVE_ID_LEN, 
 use crate::crypto::{fill_random, CipherSuite, CryptoError, SecretBytes, VaultKeys};
 
 use super::container::{
-    read_version, FileKind, Header, FIXED_LEN, FORMAT_VERSION, MAX_PAYLOAD_LEN,
+    fixed_len_for, read_version, FileKind, Header, FIXED_LEN_V4, FORMAT_VERSION, FORMAT_VERSION_V3,
+    MAX_PAYLOAD_LEN,
 };
 use super::{padme, VaultError};
 
-/// Number of slots in every v3 vault.
+/// Number of slots in every v3 / v4 vault.
 pub const SLOT_COUNT: usize = 2;
 /// Smallest slot, so typical vaults never change size.
 pub const MIN_SLOT_LEN: usize = 1 << 20;
@@ -43,8 +44,8 @@ const SLOT_HEADER_PLAIN_LEN: usize = CANARY_PLAINTEXT.len() + SAVE_ID_LEN + MAX_
 pub const SLOT_HEADER_CT_LEN: usize = SLOT_HEADER_PLAIN_LEN + TAG_LEN;
 /// Largest slot accepted when reading.
 pub const MAX_SLOT_LEN: usize = MAX_NONCE_LEN + SLOT_HEADER_CT_LEN + MAX_PAYLOAD_LEN as usize;
-/// Largest v3 file accepted when reading.
-pub const MAX_FILE_LEN: u64 = (FIXED_LEN + SLOT_COUNT * MAX_SLOT_LEN) as u64;
+/// Largest v3 / v4 file accepted when reading.
+pub const MAX_FILE_LEN: u64 = (FIXED_LEN_V4 + SLOT_COUNT * MAX_SLOT_LEN) as u64;
 
 fn overhead(suite: CipherSuite) -> usize {
     suite.nonce_len() + SLOT_HEADER_CT_LEN
@@ -85,7 +86,7 @@ pub fn seal_slot(
         .checked_add(TAG_LEN)
         .filter(|&n| n <= MAX_PAYLOAD_LEN as usize)
         .ok_or(VaultError::TooLarge)? as u32;
-    let fixed = header.fixed_bytes(FORMAT_VERSION);
+    let fixed = header.slot_fixed();
     let suite = header.suite;
     let payload = cipher::seal_payload(
         suite,
@@ -142,8 +143,9 @@ pub fn assemble(
     if len > MAX_SLOT_LEN {
         return Err(VaultError::TooLarge);
     }
-    let mut out = Vec::with_capacity(FIXED_LEN + SLOT_COUNT * len);
-    out.extend_from_slice(&header.fixed_bytes(FORMAT_VERSION));
+    let fixed = header.slot_fixed();
+    let mut out = Vec::with_capacity(fixed.len() + SLOT_COUNT * len);
+    out.extend_from_slice(&fixed);
     for i in 0..SLOT_COUNT {
         let content = if i == index { own } else { other };
         out.extend_from_slice(content);
@@ -166,17 +168,20 @@ pub struct SlotFile<'a> {
     /// Fixed header fields (authenticated by every slot).
     pub header: Header,
     slot_len: usize,
+    fixed_len: usize,
     bytes: &'a [u8],
 }
 
-/// Parses a v3 file image. Needs no key.
+/// Parses a v3 or v4 file image. Needs no key.
 pub fn parse(bytes: &[u8]) -> Result<SlotFile<'_>, VaultError> {
     let header = Header::parse(bytes)?;
     let version = read_version(bytes);
-    if version != FORMAT_VERSION {
+    if !(FORMAT_VERSION_V3..=FORMAT_VERSION).contains(&version) {
         return Err(VaultError::UnsupportedVersion(version));
     }
-    let body = bytes.len() - FIXED_LEN;
+    let fixed_len = fixed_len_for(version);
+    // `Header::parse` has checked the header (envelope included) is there.
+    let body = bytes.len() - fixed_len;
     let slot_len = body / SLOT_COUNT;
     if body % SLOT_COUNT != 0 {
         return Err(VaultError::Malformed("slots differ in size"));
@@ -190,6 +195,7 @@ pub fn parse(bytes: &[u8]) -> Result<SlotFile<'_>, VaultError> {
     Ok(SlotFile {
         header,
         slot_len,
+        fixed_len,
         bytes,
     })
 }
@@ -202,12 +208,12 @@ impl SlotFile<'_> {
 
     /// The raw bytes of slot `index`.
     pub fn slot(&self, index: usize) -> &[u8] {
-        let start = FIXED_LEN + index * self.slot_len;
+        let start = self.fixed_len + index * self.slot_len;
         &self.bytes[start..start + self.slot_len]
     }
 
     fn fixed(&self) -> &[u8] {
-        &self.bytes[..FIXED_LEN]
+        &self.bytes[..self.fixed_len]
     }
 
     /// Tries `keys` on slot `index`'s header. Any failure to authenticate is
@@ -307,6 +313,7 @@ impl SlotFile<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::container::FIXED_LEN;
     use super::*;
     use crate::crypto::{KdfParams, SecretKey, SALT_LEN};
 
@@ -323,6 +330,18 @@ mod tests {
             keyfile_required: false,
             kdf: KdfParams::INTERACTIVE,
             salt: [9u8; SALT_LEN],
+            envelope: None,
+        }
+    }
+
+    fn header_v4(suite: CipherSuite) -> Header {
+        let mut env = [0u8; super::super::container::ENVELOPE_LEN];
+        for (i, b) in env.iter_mut().enumerate() {
+            *b = i as u8 ^ 0x5A;
+        }
+        Header {
+            envelope: Some(env),
+            ..header(suite)
         }
     }
 
@@ -432,6 +451,40 @@ mod tests {
             let mut fill = file.clone();
             fill[FIXED_LEN + used + 5] ^= 1;
             assert!(open(&fill, &k).is_ok());
+        }
+    }
+
+    #[test]
+    fn v4_header_tampering_is_detected_and_v3_stays_v3() {
+        let k = keys(11);
+        for suite in CipherSuite::ALL {
+            let h = header_v4(suite);
+            let own = seal_slot(&h, &k, 1, b"secret payload").unwrap();
+            let used = own.len();
+            let file = assemble(&h, 1, &own, &[], 0).unwrap();
+            assert_eq!(&file[5..7], &[4, 0]);
+            assert_eq!(file.len(), FIXED_LEN_V4 + 2 * MIN_SLOT_LEN);
+            assert_eq!(parse(&file).unwrap().header, h);
+            assert_eq!(open(&file, &k).unwrap(), (1, b"secret payload".to_vec()));
+            // Every byte of the fixed header, envelope included, and of the used slot.
+            for i in (0..FIXED_LEN_V4)
+                .chain(FIXED_LEN_V4 + MIN_SLOT_LEN..FIXED_LEN_V4 + MIN_SLOT_LEN + used)
+            {
+                let mut t = file.clone();
+                t[i] ^= 0x01;
+                // The version byte also changes the layout; it must still fail.
+                assert!(open(&t, &k).is_err(), "{suite:?}: byte {i:#x} undetected");
+            }
+            // A v3 header with the same fields is a different, v3 file.
+            let v3 = header(suite);
+            let own3 = seal_slot(&v3, &k, 1, b"x").unwrap();
+            let file3 = assemble(&v3, 1, &own3, &[], 0).unwrap();
+            assert_eq!(&file3[5..7], &[3, 0]);
+            assert_eq!(file3.len(), FIXED_LEN + 2 * MIN_SLOT_LEN);
+            // A v3 file relabelled as v4 (or back) never opens.
+            let mut relabel = file3.clone();
+            relabel[5] = 4;
+            assert!(open(&relabel, &k).is_err());
         }
     }
 
