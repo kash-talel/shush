@@ -1739,30 +1739,47 @@ async fn rekey_vault(
         /// What happens to the recovery envelope (issue #243).
         #[serde(default)]
         recovery: RecoveryAction,
+        /// The keyfile is lost: the current factor is the recovery code (third
+        /// secret) in place of the keyfile (issue #336).
+        #[serde(default)]
+        current_via_recovery: bool,
     }
     // Frame secrets: current password, new password, and the current
-    // recovery code (empty unless `recovery` is `keep`).
+    // recovery code (empty unless `recovery` is `keep` or `current_via_recovery`).
     let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 3)?;
     let carried_code = secrets.pop().expect("three secrets");
     let new_password = secrets.pop().expect("three secrets");
     let current_password = secrets.pop().expect("three secrets");
     blocking(move || {
         let suite = CipherSuite::from_id(meta.cipher_id).map_err(VaultError::from)?;
-        let current_digest = meta
-            .current_keyfile_path
-            .as_deref()
-            .map(|p| crypto::keyfile::digest_file(Path::new(p)).map_err(keyfile_error))
-            .transpose()?;
-        // The recovery choice: a carried-over code is parsed (typos are
-        // reported before any KDF), a new one is generated here and shown once.
-        let carried = match meta.recovery {
-            RecoveryAction::Keep => Some(
+        let mut current_digest = if meta.current_via_recovery {
+            None
+        } else {
+            meta.current_keyfile_path
+                .as_deref()
+                .map(|p| crypto::keyfile::digest_file(Path::new(p)).map_err(keyfile_error))
+                .transpose()?
+        };
+        // The vault is opened with a keyfile: a file, or `K` unsealed from the
+        // envelope further down.
+        let have_current_keyfile = current_digest.is_some() || meta.current_via_recovery;
+        // The current recovery code is parsed first (typos are reported before
+        // any KDF). It carries over for `keep` and stands in for the lost
+        // keyfile with `current_via_recovery`. A new code is generated here
+        // and shown once.
+        let current_code = if meta.recovery == RecoveryAction::Keep || meta.current_via_recovery {
+            Some(
                 crypto::RecoveryCode::parse(
                     std::str::from_utf8(carried_code.as_slice())
                         .map_err(|_| VaultError::from(CryptoError::InvalidRecoveryCode))?,
                 )
                 .map_err(VaultError::from)?,
-            ),
+            )
+        } else {
+            None
+        };
+        let carried = match meta.recovery {
+            RecoveryAction::Keep => current_code.as_ref(),
             _ => None,
         };
         let issued = match meta.recovery {
@@ -1771,7 +1788,7 @@ async fn rekey_vault(
             }
             _ => None,
         };
-        let choice = match (&carried, &issued) {
+        let choice = match (carried, &issued) {
             (Some(c), _) => vault::RecoveryChoice::Keep(c),
             (_, Some(c)) => vault::RecoveryChoice::New(c),
             _ => vault::RecoveryChoice::None,
@@ -1804,7 +1821,7 @@ async fn rekey_vault(
         // the same floor as at creation; a kept password must meet it only
         // when the keyfile is being removed (it then protects the vault alone).
         // A vault keeping its parameters is not forced up to the KDF floor.
-        let removing_keyfile = current_digest.is_some() && new_digest.is_none();
+        let removing_keyfile = have_current_keyfile && new_digest.is_none();
         let checks = (|| -> Result<(), CmdError> {
             let normalized =
                 crypto::kdf::normalize_password(effective).map_err(VaultError::from)?;
@@ -1845,9 +1862,20 @@ async fn rekey_vault(
                             "Key derivation parameters are below the safety floor.",
                         ));
                     }
-                    Ok(u.vault.rekey_header(current_digest.is_some())?)
+                    Ok(u.vault.rekey_header(have_current_keyfile)?)
                 })
                 .unwrap_or_else(|| Err(locked()))?;
+            if let Some(code) = current_code.as_ref().filter(|_| meta.current_via_recovery) {
+                // Unseal `K` from the envelope (one Argon2id run, outside the
+                // lock). A wrong password or code, a random envelope or a v3
+                // file all fail here; `rekey_with` still checks the result
+                // against this session's own keys.
+                current_digest = Some(vault::envelope::open(
+                    &before,
+                    current_password.as_slice(),
+                    code,
+                )?);
+            }
             let derived = vault::derive_rekey(
                 &before,
                 current_password.as_slice(),

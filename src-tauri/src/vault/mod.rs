@@ -2146,6 +2146,42 @@ mod tests {
     }
 
     #[test]
+    fn a_recovery_session_replaces_the_lost_keyfile_with_k_from_the_envelope() {
+        // Issue #336: after a recovery unlock the session has no keyfile digest;
+        // the envelope's `K` stands in as the current keyfile of a rekey.
+        let kf = keyfile::digest_bytes(b"usb").unwrap();
+        let kf2 = keyfile::digest_bytes(b"new usb").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let code = RecoveryCode::generate().unwrap();
+        create_vault_file_with_recovery(&path, b"real pw", Some(&kf), FAST, Some(&code)).unwrap();
+        let mut v =
+            OpenVault::recover(&read_vault_file(&path).unwrap(), b"real pw", &code).unwrap();
+        let header = v.rekey_header(true).unwrap();
+
+        // A wrong code or password gives no `K`.
+        let other = RecoveryCode::generate().unwrap();
+        assert!(envelope::open(&header, b"real pw", &other).is_err());
+        assert!(envelope::open(&header, b"wrong", &code).is_err());
+
+        // Replace the keyfile, carrying the code over.
+        let k = envelope::open(&header, b"real pw", &code).unwrap();
+        let t = keep_target(None, Some(&kf2), RecoveryChoice::Keep(&code));
+        v.rekey(&path, b"real pw", Some(&k), &t, true).unwrap();
+        let b = read_vault_file(&path).unwrap();
+        assert!(OpenVault::unlock(&b, b"real pw", Some(&kf2)).is_ok());
+        assert!(OpenVault::unlock(&b, b"real pw", Some(&kf)).is_err());
+        assert!(OpenVault::recover(&b, b"real pw", &code).is_ok());
+
+        // Remove the keyfile altogether.
+        let header = v.rekey_header(true).unwrap();
+        let k = envelope::open(&header, b"real pw", &code).unwrap();
+        let t = keep_target(Some(b"new long pw"), None, RecoveryChoice::None);
+        v.rekey(&path, b"real pw", Some(&k), &t, true).unwrap();
+        assert!(unlock_file(&path, b"new long pw").is_ok());
+    }
+
+    #[test]
     fn recovery_follows_the_real_password_only_and_duress_blocks_changes() {
         let kf = keyfile::digest_bytes(b"usb").unwrap();
         let dir = tempfile::tempdir().unwrap();

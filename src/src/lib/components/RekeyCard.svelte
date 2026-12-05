@@ -40,6 +40,8 @@
   // No default: a preselected "none" would silently remove an existing code.
   let recovery = $state<RecoveryAction | null>(null);
   let carriedCode = $state("");
+  // The keyfile is lost: the recovery code stands in for it (issue #336).
+  let lostKeyfile = $state(false);
   let formatVersion = $state<number | null>(null);
   // Held only while the one-time code screen is up.
   let issuedCode = $state<string | null>(null);
@@ -68,20 +70,25 @@
   const newKeyfilePath = $derived(
     keyfileMode === "replace" ? (newKeyfile?.path ?? null) : keyfileMode === "keep" && keyfileRequired ? (currentKeyfile?.path ?? null) : null,
   );
+  // Only a v4 keyfile vault can have a recovery code, to carry over or to stand in for the keyfile.
+  const canKeep = $derived((formatVersion ?? 0) >= 4 && keyfileRequired);
+  // Losing the keyfile means "keep the keyfile" has no file to send: replace or remove it instead.
+  const viaRecovery = $derived(lostKeyfile && canKeep);
   const keyfileOk = $derived(
-    (!keyfileRequired || currentKeyfile !== null) && (keyfileMode !== "replace" || newKeyfile !== null),
+    (!keyfileRequired || viaRecovery || currentKeyfile !== null) && (keyfileMode !== "replace" || newKeyfile !== null),
   );
   // Only a vault that keeps or gains a keyfile has a keyfile factor to recover.
   const willHaveKeyfile = $derived(keyfileMode === "replace" || (keyfileRequired && keyfileMode === "keep"));
   const effectiveRecovery = $derived<RecoveryAction | null>(willHaveKeyfile ? recovery : "none");
-  // Only a v4 keyfile vault that keeps its keyfile can have a current code to carry over.
-  const canKeep = $derived((formatVersion ?? 0) >= 4 && keyfileRequired);
+  // The one code field serves both "stand in for the keyfile" and "carry the code over".
+  const needsCode = $derived(viaRecovery || effectiveRecovery === "keep");
   const canApply = $derived(
     current.length > 0 &&
       password === confirm &&
       keyfileOk &&
       effectiveRecovery !== null &&
-      (effectiveRecovery !== "keep" || (canKeep && carriedCode.trim().length > 0)) &&
+      (!needsCode || (canKeep && carriedCode.trim().length > 0)) &&
+      !(viaRecovery && keyfileMode === "keep") &&
       (!(keyfileRequired && keyfileMode === "remove") || password.length >= 8),
   );
 
@@ -112,16 +119,18 @@
     undeleted = [];
     try {
       const done = await rekeyVault(current, password, {
-        currentKeyfilePath: keyfileRequired ? (currentKeyfile?.path ?? null) : null,
+        currentKeyfilePath: keyfileRequired && !viaRecovery ? (currentKeyfile?.path ?? null) : null,
         newKeyfile: newKeyfilePath ? { mode: "existing", path: newKeyfilePath } : { mode: "none" },
         cipherId,
         kdf,
         deleteBak,
         recovery: effectiveRecovery,
-      }, effectiveRecovery === "keep" ? carriedCode : "");
+        currentViaRecovery: viaRecovery,
+      }, needsCode ? carriedCode : "");
       undeleted = done.undeleted_copies;
       issuedCode = done.recovery_code;
       carriedCode = "";
+      lostKeyfile = false;
       recovery = null;
       result =
         undeleted.length > 0
@@ -140,6 +149,9 @@
       await load();
     } catch (e) {
       error = toCmdError(e);
+      if (viaRecovery && error.code === "WRONG_CREDENTIALS") {
+        error = { code: error.code, message: "Wrong current password or recovery code." };
+      }
     } finally {
       busy = false;
       armed = false;
@@ -163,7 +175,33 @@
   {#if keyfileRequired}
     <div>
       <span class="mb-1.5 block text-xs font-medium text-caution">Current keyfile</span>
-      <KeyfileAttach bind:keyfile={currentKeyfile} required acceptDrop={false} onerror={(e) => (error = e)} onchange={reset} />
+      {#if !viaRecovery}
+        <KeyfileAttach bind:keyfile={currentKeyfile} required acceptDrop={false} onerror={(e) => (error = e)} onchange={reset} />
+      {/if}
+      {#if canKeep}
+        <label class="mt-1.5 flex items-start gap-2 text-xs text-zinc-300">
+          <input
+            type="checkbox"
+            bind:checked={lostKeyfile}
+            class="mt-0.5"
+            onchange={() => {
+              reset();
+              // The keyfile cannot be kept without the file: pick a replacement or remove it.
+              if (lostKeyfile && keyfileMode === "keep") keyfileMode = "replace";
+              // Unticked: back to the default choice, and the code is held only while needed.
+              if (!lostKeyfile) {
+                keyfileMode = "keep";
+                newKeyfile = null;
+                if (recovery !== "keep") carriedCode = "";
+              }
+            }}
+          />
+          <span>I lost my keyfile: use my recovery code instead</span>
+        </label>
+        {#if viaRecovery}
+          <PasswordField id="rekey-lost-recovery" label="Recovery code" autocomplete="off" placeholder="XXXX-XXXX-…" bind:value={carriedCode} oninput={reset} />
+        {/if}
+      {/if}
     </div>
   {/if}
   <PasswordField id="rekey-new" label="New password" autocomplete="new-password" placeholder="leave empty to keep the current one" bind:value={password} oninput={reset} />
@@ -175,7 +213,7 @@
   <fieldset class="flex flex-col gap-1.5 text-xs text-zinc-300">
     <legend class="mb-1 text-xs font-medium text-zinc-400">Keyfile</legend>
     {#if keyfileRequired}
-      <label class="flex items-center gap-2"><input type="radio" bind:group={keyfileMode} value="keep" onchange={reset} /> Keep the current keyfile</label>
+      <label class="flex items-center gap-2"><input type="radio" bind:group={keyfileMode} value="keep" onchange={reset} disabled={viaRecovery} /> Keep the current keyfile</label>
       <label class="flex items-center gap-2"><input type="radio" bind:group={keyfileMode} value="replace" onchange={reset} /> Use a different keyfile</label>
       <label class="flex items-center gap-2"><input type="radio" bind:group={keyfileMode} value="remove" onchange={reset} /> Remove the keyfile (needs a new password of 8+ characters)</label>
     {:else}
@@ -197,14 +235,14 @@
       {#if canKeep}
         <label class="flex items-start gap-2">
           <input type="radio" bind:group={recovery} value="keep" onchange={reset} class="mt-0.5" />
-          <span>Keep my current recovery code (enter it below)</span>
+          <span>Keep my current recovery code ({viaRecovery ? "the one entered above" : "enter it below"})</span>
         </label>
       {/if}
       <label class="flex items-start gap-2">
         <input type="radio" bind:group={recovery} value="new" onchange={reset} class="mt-0.5" />
         <span>Issue a new recovery code (any old one stops working)</span>
       </label>
-      {#if recovery === "keep" && canKeep}
+      {#if recovery === "keep" && canKeep && !viaRecovery}
         <PasswordField id="rekey-recovery" label="Current recovery code" autocomplete="off" placeholder="XXXX-XXXX-…" bind:value={carriedCode} oninput={reset} />
       {/if}
       <p class="text-[11px] leading-4 text-zinc-500">
