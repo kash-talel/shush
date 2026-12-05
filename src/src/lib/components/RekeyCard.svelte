@@ -37,7 +37,8 @@
   let deleteBak = $state(true);
   // Recovery code (issue #243). The session holds neither the code nor the keyfile digest, so
   // every change says what happens to it: remove, carry the current one over, or issue a new one.
-  let recovery = $state<RecoveryAction>("none");
+  // No default: a preselected "none" would silently remove an existing code.
+  let recovery = $state<RecoveryAction | null>(null);
   let carriedCode = $state("");
   let formatVersion = $state<number | null>(null);
   // Held only while the one-time code screen is up.
@@ -72,12 +73,15 @@
   );
   // Only a vault that keeps or gains a keyfile has a keyfile factor to recover.
   const willHaveKeyfile = $derived(keyfileMode === "replace" || (keyfileRequired && keyfileMode === "keep"));
-  const effectiveRecovery = $derived<RecoveryAction>(willHaveKeyfile ? recovery : "none");
+  const effectiveRecovery = $derived<RecoveryAction | null>(willHaveKeyfile ? recovery : "none");
+  // Only a v4 keyfile vault that keeps its keyfile can have a current code to carry over.
+  const canKeep = $derived((formatVersion ?? 0) >= 4 && keyfileRequired);
   const canApply = $derived(
     current.length > 0 &&
       password === confirm &&
       keyfileOk &&
-      (effectiveRecovery !== "keep" || carriedCode.trim().length > 0) &&
+      effectiveRecovery !== null &&
+      (effectiveRecovery !== "keep" || (canKeep && carriedCode.trim().length > 0)) &&
       (!(keyfileRequired && keyfileMode === "remove") || password.length >= 8),
   );
 
@@ -89,7 +93,7 @@
   }
 
   async function apply() {
-    if (!canApply) return;
+    if (!canApply || effectiveRecovery === null) return;
     if (!armed) {
       // The duress card beside this one may have changed it since mount.
       try {
@@ -118,7 +122,7 @@
       undeleted = done.undeleted_copies;
       issuedCode = done.recovery_code;
       carriedCode = "";
-      recovery = "none";
+      recovery = null;
       result =
         undeleted.length > 0
           ? "Credentials changed, but some old backup copies could not be deleted (listed below). Exported backups also still open with the old password."
@@ -185,20 +189,22 @@
 
   {#if willHaveKeyfile}
     <fieldset class="flex flex-col gap-1.5 text-xs text-zinc-300">
-      <legend class="mb-1 text-xs font-medium text-zinc-400">Recovery code <span class="spec">optional</span></legend>
+      <legend class="mb-1 text-xs font-medium text-zinc-400">Recovery code <span class="spec">choose one</span></legend>
       <label class="flex items-start gap-2">
         <input type="radio" bind:group={recovery} value="none" onchange={reset} class="mt-0.5" />
         <span>No recovery code (removes an existing one)</span>
       </label>
-      <label class="flex items-start gap-2">
-        <input type="radio" bind:group={recovery} value="keep" onchange={reset} class="mt-0.5" />
-        <span>Keep my current recovery code (enter it below)</span>
-      </label>
+      {#if canKeep}
+        <label class="flex items-start gap-2">
+          <input type="radio" bind:group={recovery} value="keep" onchange={reset} class="mt-0.5" />
+          <span>Keep my current recovery code (enter it below)</span>
+        </label>
+      {/if}
       <label class="flex items-start gap-2">
         <input type="radio" bind:group={recovery} value="new" onchange={reset} class="mt-0.5" />
         <span>Issue a new recovery code (any old one stops working)</span>
       </label>
-      {#if recovery === "keep"}
+      {#if recovery === "keep" && canKeep}
         <PasswordField id="rekey-recovery" label="Current recovery code" autocomplete="off" placeholder="XXXX-XXXX-…" bind:value={carriedCode} oninput={reset} />
       {/if}
       <p class="text-[11px] leading-4 text-zinc-500">

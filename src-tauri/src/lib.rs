@@ -1686,13 +1686,23 @@ async fn clear_duress_password(app: tauri::AppHandle) -> Result<(), CmdError> {
 
 /// Result of a rekey: the new summary plus the old backup copies that were
 /// asked to go but could not be deleted (issue #331).
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct RekeyResult {
     summary: VaultSummary,
     /// Full paths of copies that still open with the old credentials.
     undeleted_copies: Vec<String>,
     /// A newly issued recovery code, shown once (issue #243).
     recovery_code: Option<String>,
+}
+
+// Hand-written so the one-time recovery code never reaches a log.
+impl std::fmt::Debug for RekeyResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RekeyResult")
+            .field("summary", &self.summary)
+            .field("undeleted_copies", &self.undeleted_copies)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a rekey does with the recovery envelope (issue #243).

@@ -81,7 +81,7 @@ impl RecoveryCode {
                 continue;
             }
             let u = c.to_ascii_uppercase();
-            if !u.is_ascii() || !ALPHABET.contains(&(u as u8)) || clean.len() >= 64 {
+            if !u.is_ascii() || !ALPHABET.contains(&(u as u8)) || clean.len() >= CODE_CHARS + CHECK_CHARS {
                 return Err(CryptoError::InvalidRecoveryCode);
             }
             clean.push(u);
@@ -190,6 +190,10 @@ mod tests {
         }
         assert!(RecoveryCode::parse(&"é".repeat(32)).is_err());
         assert!(RecoveryCode::parse(&"A".repeat(10_000)).is_err());
+        // A valid code with extra characters is refused before the buffer
+        // grows (a reallocation would leave the code unwiped on the heap).
+        let shown = RecoveryCode::generate().unwrap().display().to_string();
+        assert!(RecoveryCode::parse(&format!("{shown}A")).is_err());
     }
 
     #[test]
