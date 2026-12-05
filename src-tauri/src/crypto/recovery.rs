@@ -81,7 +81,10 @@ impl RecoveryCode {
                 continue;
             }
             let u = c.to_ascii_uppercase();
-            if !u.is_ascii() || !ALPHABET.contains(&(u as u8)) || clean.len() >= CODE_CHARS + CHECK_CHARS {
+            if !u.is_ascii()
+                || !ALPHABET.contains(&(u as u8))
+                || clean.len() >= CODE_CHARS + CHECK_CHARS
+            {
                 return Err(CryptoError::InvalidRecoveryCode);
             }
             clean.push(u);
