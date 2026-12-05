@@ -634,6 +634,7 @@ impl OpenVault {
         current_password: &[u8],
         current_keyfile: Option<&KeyfileDigest>,
         target: &RekeyTarget<'_>,
+        delete_bak: bool,
     ) -> Result<(), VaultError> {
         if self.duress_enabled() {
             return Err(VaultError::RekeyWithDuress);
@@ -691,7 +692,20 @@ impl OpenVault {
         let old_other = std::mem::take(&mut self.slot.other);
         match self.save_checked(path, None) {
             Ok(()) => {
-                blobs.discard_old();
+                if delete_bak {
+                    // Only drop the old blobs once `.bak` is really gone; a
+                    // `.bak` left behind (sharing violation) still needs them.
+                    // The pre-migration copies `v<N>.bak` open with the old
+                    // credentials too (issue #328), so they go as well.
+                    let bak_gone = container::remove_with_retry(&container::sibling(path, "bak"));
+                    let copies_gone = container::remove_premigration_copies(path);
+                    if bak_gone && copies_gone {
+                        blobs.discard_old();
+                    }
+                }
+                // Otherwise `.bak` still references the old blobs and needs
+                // them to be readable (issue #325); `gc_orphans` removes
+                // them once a later save has rotated `.bak`.
                 Ok(())
             }
             Err(e) => {
@@ -1599,11 +1613,12 @@ mod tests {
         };
         // Wrong current password changes nothing.
         let before = std::fs::read(&path).unwrap();
-        assert!(v.rekey(&path, b"nope", None, &target).is_err());
+        assert!(v.rekey(&path, b"nope", None, &target, true).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(v.header().salt, old_salt);
 
-        v.rekey(&path, b"old password", None, &target).unwrap();
+        v.rekey(&path, b"old password", None, &target, true)
+            .unwrap();
         assert_ne!(v.header().salt, old_salt);
         let bytes = read_vault_file(&path).unwrap();
         assert!(OpenVault::unlock(&bytes, b"old password", None).is_err());
@@ -1622,7 +1637,8 @@ mod tests {
             suite: CipherSuite::Aes256Gcm,
             kdf: FAST.kdf,
         };
-        v.rekey(&path, b"new password", Some(&kf), &back).unwrap();
+        v.rekey(&path, b"new password", Some(&kf), &back, true)
+            .unwrap();
         let o = OpenVault::unlock(&read_vault_file(&path).unwrap(), b"new password", None).unwrap();
         assert!(!o.header().keyfile_required);
     }
@@ -1640,7 +1656,7 @@ mod tests {
         };
         v.set_duress(&path, b"real pw", b"duress pw", None).unwrap();
         assert_eq!(
-            v.rekey(&path, b"real pw", None, &target).err(),
+            v.rekey(&path, b"real pw", None, &target, true).err(),
             Some(VaultError::RekeyWithDuress)
         );
         v.clear_duress(&path).unwrap();
@@ -1649,7 +1665,7 @@ mod tests {
         let mut other = unlock_file(&path, b"real pw").unwrap();
         other.refresh(&path).unwrap();
         assert_eq!(
-            v.rekey(&path, b"real pw", None, &target).err(),
+            v.rekey(&path, b"real pw", None, &target, true).err(),
             Some(VaultError::ChangedOnDisk)
         );
         assert_eq!(v.header().salt, salt);

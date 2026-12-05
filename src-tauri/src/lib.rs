@@ -1353,11 +1353,14 @@ async fn unlock(
         let mut vault = unlock_blocking(&path, &password, keyfile_path.as_deref())?;
         // Re-seal a v3 vault so `.bak` and the file differ only in the slot
         // opened last (issue #8). Best effort: read-only media still unlock.
+        // A failed refresh leaves `.bak` unrotated; it may still reference
+        // blobs the current data does not (kept after a rekey, issue #325).
+        let mut bak_current = true;
         if !read_only && vault.is_current_format() {
-            let _ = vault.refresh(&path);
+            bak_current = vault.refresh(&path).is_ok();
         }
         // Remove attachment blobs left behind by an interrupted add/delete.
-        if !read_only {
+        if !read_only && bak_current {
             vault::attachments::gc_orphans(&path, vault.data());
         }
         let s = summary(&path, &vault, read_only);
@@ -1413,7 +1416,11 @@ async fn reload_vault(
                     app.state::<vault::hello::HelloState>()
                         .evict(vault::hello::EvictReason::KeysChanged);
                 }
-                if !u.read_only && keep_orphans != Some(true) {
+                // reload() does not save, so an existing `.bak` was not
+                // rotated and may reference blobs the reloaded data does not
+                // (kept after a rekey, issue #325): leave gc to a later save.
+                let bak = vault::container::sibling(&u.path, "bak");
+                if !u.read_only && keep_orphans != Some(true) && !bak.exists() {
                     vault::attachments::gc_orphans(&u.path, u.vault.data());
                 }
                 Ok(summary(&u.path, &u.vault, u.read_only))
@@ -1658,14 +1665,8 @@ async fn rekey_vault(
                     current_password.as_slice(),
                     current_digest.as_ref(),
                     &target,
+                    meta.delete_bak,
                 )?;
-                if meta.delete_bak {
-                    let _ = vault::container::remove_with_retry(&vault::container::sibling(
-                        &path, "bak",
-                    ));
-                    // The pre-migration copies open with the old credentials too.
-                    let _ = vault::container::remove_premigration_copies(&path);
-                }
                 Ok(summary(&path, &u.vault, u.read_only))
             })
             .unwrap_or_else(|| Err(locked()));
@@ -1907,10 +1908,12 @@ async fn hello_unlock(
             )
             .map_err(hello_error)?;
         let mut vault = OpenVault::unlock_with_keys(&bytes, keys)?;
+        // See `unlock`: no gc while `.bak` may be stale (issue #325).
+        let mut bak_current = true;
         if !read_only && vault.is_current_format() {
-            let _ = vault.refresh(&path);
+            bak_current = vault.refresh(&path).is_ok();
         }
-        if !read_only {
+        if !read_only && bak_current {
             vault::attachments::gc_orphans(&path, vault.data());
         }
         let s = summary(&path, &vault, read_only);
