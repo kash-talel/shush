@@ -568,6 +568,11 @@ export interface RekeyRequest {
    * `keep` carries the current code over (pass it as `currentRecoveryCode`), `new` issues one.
    */
   recovery: RecoveryAction;
+  /**
+   * The keyfile is lost (issue #336): the current recovery code, passed as `currentRecoveryCode`,
+   * stands in for it. Leave `currentKeyfilePath` null.
+   */
+  currentViaRecovery?: boolean;
 }
 
 export type RecoveryAction = "none" | "keep" | "new";
