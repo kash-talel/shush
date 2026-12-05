@@ -470,17 +470,18 @@ pub fn keep_premigration_copy(path: &Path, bytes: &[u8]) -> Result<(), VaultErro
 /// Removes every pre-migration copy (`path.v<N>.bak`, issue #199) of the vault
 /// at `path`, and any leftover temp file of one. A rekey with "delete the old
 /// backup" uses it: those copies still open with the old credentials (issue
-/// #328). Returns `false` if a copy that exists could not be removed.
-pub fn remove_premigration_copies(path: &Path) -> bool {
-    let mut all_gone = true;
+/// #328). Returns the copies that exist but could not be removed (issue #331).
+pub fn remove_premigration_copies(path: &Path) -> Vec<PathBuf> {
+    let mut left = Vec::new();
     for v in 0..FORMAT_VERSION {
         for suffix in [format!("v{v}.bak"), format!("v{v}.bak.tmp")] {
-            if !remove_with_retry(&sibling(path, &suffix)) {
-                all_gone = false;
+            let copy = sibling(path, &suffix);
+            if !remove_with_retry(&copy) {
+                left.push(copy);
             }
         }
     }
-    all_gone
+    left
 }
 
 /// Removes `path`, retrying briefly while another process (antivirus, an

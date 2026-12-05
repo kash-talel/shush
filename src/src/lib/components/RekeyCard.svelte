@@ -35,6 +35,7 @@
   let busy = $state(false);
   let armed = $state(false);
   let result = $state<string | null>(null);
+  let undeleted = $state<string[]>([]);
   let error = $state<CmdError | null>(null);
 
   async function load() {
@@ -68,6 +69,8 @@
   function reset() {
     armed = false;
     result = null;
+    // `undeleted` stays until the next rekey starts: the user needs the
+    // paths while they go and delete the files (issue #331).
   }
 
   async function apply() {
@@ -87,17 +90,22 @@
     busy = true;
     error = null;
     result = null;
+    undeleted = [];
     try {
-      await rekeyVault(current, password, {
+      const done = await rekeyVault(current, password, {
         currentKeyfilePath: keyfileRequired ? (currentKeyfile?.path ?? null) : null,
         newKeyfile: newKeyfilePath ? { mode: "existing", path: newKeyfilePath } : { mode: "none" },
         cipherId,
         kdf,
         deleteBak,
       });
-      result = deleteBak
-        ? "Credentials changed. Exported backups still open with the old password."
-        : "Credentials changed. Backups and older copies of the vault still open with the old password.";
+      undeleted = done.undeleted_copies;
+      result =
+        undeleted.length > 0
+          ? "Credentials changed, but some old backup copies could not be deleted (listed below). Exported backups also still open with the old password."
+          : deleteBak
+            ? "Credentials changed. Exported backups still open with the old password."
+            : "Credentials changed. Backups and older copies of the vault still open with the old password.";
       current = "";
       password = "";
       confirm = "";
@@ -178,6 +186,14 @@
     </p>
   {/if}
   {#if result}<p class="text-xs text-uv" role="status">{result}</p>{/if}
+  {#if undeleted.length > 0}
+    <div class="text-xs text-caution" role="alert">
+      <p>These files still open with the old credentials. Close whatever holds them (antivirus, a sync client) and delete them by hand:</p>
+      <ul class="mt-1 list-disc pl-5 font-mono break-all">
+        {#each undeleted as p (p)}<li>{p}</li>{/each}
+      </ul>
+    </div>
+  {/if}
   {#if armed}
     <p class="hazard rounded-[4px] border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger" role="alert">
       This replaces the vault's encryption. If the vault file also holds a hidden second vault that you cannot see from here, it becomes unreadable for good. Make sure you remember the new password.

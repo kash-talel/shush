@@ -1566,6 +1566,15 @@ async fn clear_duress_password(app: tauri::AppHandle) -> Result<(), CmdError> {
     .await
 }
 
+/// Result of a rekey: the new summary plus the old backup copies that were
+/// asked to go but could not be deleted (issue #331).
+#[derive(Debug, Serialize)]
+struct RekeyResult {
+    summary: VaultSummary,
+    /// Full paths of copies that still open with the old credentials.
+    undeleted_copies: Vec<String>,
+}
+
 /// Rekey (issue #149, docs/FORMAT.md "Vault lifecycle"): change the master
 /// password, add / remove the keyfile, change the cipher or the KDF parameters.
 /// Frame secrets: current password, new password (empty keeps the current one).
@@ -1573,7 +1582,7 @@ async fn clear_duress_password(app: tauri::AppHandle) -> Result<(), CmdError> {
 async fn rekey_vault(
     app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
-) -> Result<VaultSummary, CmdError> {
+) -> Result<RekeyResult, CmdError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Meta {
@@ -1660,14 +1669,20 @@ async fn rekey_vault(
                     suite,
                     kdf: meta.kdf,
                 };
-                u.vault.rekey(
+                let undeleted = u.vault.rekey(
                     &path,
                     current_password.as_slice(),
                     current_digest.as_ref(),
                     &target,
                     meta.delete_bak,
                 )?;
-                Ok(summary(&path, &u.vault, u.read_only))
+                Ok(RekeyResult {
+                    summary: summary(&path, &u.vault, u.read_only),
+                    undeleted_copies: undeleted
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect(),
+                })
             })
             .unwrap_or_else(|| Err(locked()));
         match &result {

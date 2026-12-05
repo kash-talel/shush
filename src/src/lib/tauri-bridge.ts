@@ -550,9 +550,15 @@ export interface RekeyRequest {
   deleteBak: boolean;
 }
 
+export interface RekeyResult {
+  summary: VaultSummary;
+  /** Old backup copies that could not be deleted and still open with the old credentials. */
+  undeleted_copies: string[];
+}
+
 /** Changes password, keyfile, cipher or KDF; an empty `newPassword` keeps the current one. */
 export const rekeyVault = (currentPassword: string, newPassword: string, req: RekeyRequest) =>
-  invokeWithSecrets<VaultSummary>("rekey_vault", req, [currentPassword, newPassword]);
+  invokeWithSecrets<RekeyResult>("rekey_vault", req, [currentPassword, newPassword]);
 
 // ---- browser bridge (issue #52) -------------------------------------------------
 
