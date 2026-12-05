@@ -266,8 +266,15 @@ pub fn reseal_all(
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(e) => return Err(e.into()),
                 };
-                let plain = open_blob(old_keys, old_salt, &a.id, &bytes)
-                    .map_err(|_| VaultError::AttachmentUnreadable(a.filename.clone()))?;
+                let plain = open_blob(old_keys, old_salt, &a.id, &bytes).map_err(|e| match e {
+                    // A newer format this build cannot read is not damage:
+                    // never tell the user to delete it.
+                    VaultError::UnsupportedVersion(_)
+                    | VaultError::Crypto(crate::crypto::CryptoError::UnsupportedCipherSuite(_)) => {
+                        e
+                    }
+                    _ => VaultError::AttachmentUnreadable(a.filename.clone()),
+                })?;
                 let fresh = new_id();
                 let sealed =
                     seal_blob(new_keys, new_header.suite, &new_header.salt, &fresh, &plain)?;
