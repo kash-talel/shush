@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.3.0](https://github.com/kash-talel/shush/compare/v0.2.0...v0.3.0) (2026-12-05)
+
+
+### Features
+
+* **issue:** Gemini Hydrogen first-pass review; AGY docs on Hydrogen ([#277](https://github.com/kash-talel/shush/issues/277)) ([67eb23f](https://github.com/kash-talel/shush/commit/67eb23fd3cd24889ef548623b50a1770e94592ff))
+* **issue:** Hydrogen pre-briefs for workers and CI failure digests ([#301](https://github.com/kash-talel/shush/issues/301)) ([0ae6ea7](https://github.com/kash-talel/shush/commit/0ae6ea79fbb20f4da0ac4dadb5ddcaa012172f31))
+* **issue:** scorecard to decide when /code-review can drop to medium ([#278](https://github.com/kash-talel/shush/issues/278)) ([b151bf3](https://github.com/kash-talel/shush/commit/b151bf32e91fe5da1daae28986bc7900c4eeadc1))
+* **issue:** script-decided /code-review level; high-risk never lowered ([#279](https://github.com/kash-talel/shush/issues/279)) ([02f8e11](https://github.com/kash-talel/shush/commit/02f8e117a3a9c9a240a309725d27fb016ee212ef))
+
+
+### Bug Fixes
+
+* **#149:** rekey operations (password, keyfile, cipher, KDF) ([#324](https://github.com/kash-talel/shush/issues/324)) ([3727dd3](https://github.com/kash-talel/shush/commit/3727dd3157397e0d7ddde4d2b167ddb853c2f96a))
+* **#184:** run tauri build/dev hooks in src/ via cwd ([#274](https://github.com/kash-talel/shush/issues/274)) ([c2834e3](https://github.com/kash-talel/shush/commit/c2834e312383e83a2f08c664abed6f0ddadea5a4))
+* **#187:** actions/attest, client-id, no npm cache in key-holding jobs ([#275](https://github.com/kash-talel/shush/issues/275)) ([8c5bd67](https://github.com/kash-talel/shush/commit/8c5bd675ba771195a2601e144a645b5faefdb175))
+* **#192:** build and test the no-network configuration in CI ([#288](https://github.com/kash-talel/shush/issues/288)) ([454af20](https://github.com/kash-talel/shush/commit/454af2067f93322d1fad21fde943879c818de117))
+* **#193:** reset browser support toggle after failed save ([#293](https://github.com/kash-talel/shush/issues/293)) ([de9af2b](https://github.com/kash-talel/shush/commit/de9af2b020a2234a9e2576a918655d5542e2c33f))
+* **#202:** offline Install update from file (.shushupdate) ([#295](https://github.com/kash-talel/shush/issues/295)) ([5748b19](https://github.com/kash-talel/shush/commit/5748b195ac5df40ff24f2cd36069a2da19097002))
+* **#206:** update download path polish ([#300](https://github.com/kash-talel/shush/issues/300)) ([0130d75](https://github.com/kash-talel/shush/commit/0130d756020f85270449248760efb6a50507bee2))
+* **#218:** run the AGY merge gate in the background ([#313](https://github.com/kash-talel/shush/issues/313)) ([9703dd2](https://github.com/kash-talel/shush/commit/9703dd20657261abdf8bb314c101440393ddc1c2))
+* **#220:** verify keyfile backup action ([#315](https://github.com/kash-talel/shush/issues/315)) ([5fa92bd](https://github.com/kash-talel/shush/commit/5fa92bd944aa200c5c816e663c21492b87ef7c35))
+* **#224:** clicking the open jewel case reseals it ([#317](https://github.com/kash-talel/shush/issues/317)) ([b739156](https://github.com/kash-talel/shush/commit/b7391563c4fc2b3a198a5a6a26eb805e0fb383c7))
+* **#229:** warn and never advertise on a Public network ([#318](https://github.com/kash-talel/shush/issues/318)) ([65cb7c8](https://github.com/kash-talel/shush/commit/65cb7c8ef988e50a75ed066df6e13afd22443f1f))
+* **#239:** memory-scan tests no longer see canaries left by source-reading tests ([#311](https://github.com/kash-talel/shush/issues/311)) ([198b49f](https://github.com/kash-talel/shush/commit/198b49fd16e58dc0f9337234bdd5cd41255a9755))
+* **#243:** recovery envelope (format v4) ([#335](https://github.com/kash-talel/shush/issues/335)) ([b0852e6](https://github.com/kash-talel/shush/commit/b0852e6960b31b42b33dddf50f15aeddbc205cff))
+* **#246:** turning Hello off keeps the key shared by other vaults ([#321](https://github.com/kash-talel/shush/issues/321)) ([b07b462](https://github.com/kash-talel/shush/commit/b07b462d606b9f7dd6f1ae806335545cff27e731))
+* **#271:** whole-connection deadline on LAN streams ([#272](https://github.com/kash-talel/shush/issues/272)) ([e7e7801](https://github.com/kash-talel/shush/commit/e7e78015c42e9679ad511af9ec93df2bbd7c989f))
+* **#276:** cancel / vault lock closes in-flight pairing connections ([#282](https://github.com/kash-talel/shush/issues/282)) ([c1f95c1](https://github.com/kash-talel/shush/commit/c1f95c1425258debb7768c5536fe6178c99ae45d))
+* **#280:** confine the agy first pass, scan its answer ([#283](https://github.com/kash-talel/shush/issues/283)) ([7df7a49](https://github.com/kash-talel/shush/commit/7df7a49e89ed4da6edece251690a0554faeb6669))
+* **#281:** add win_hello and totp to SensitivePrefixes ([#284](https://github.com/kash-talel/shush/issues/284)) ([d87e03e](https://github.com/kash-talel/shush/commit/d87e03e9be2a42edbbd7c8a501b7413086ad7754))
+* **#285:** sensitive prefixes for ancestry/replace/recycle + policy self-check ([#286](https://github.com/kash-talel/shush/issues/286)) ([bcb4fe5](https://github.com/kash-talel/shush/commit/bcb4fe5b54c081393b181eea72c1d84e6dacd782))
+* **#303:** move the /issue workflow onto the claude-setup kit ([#304](https://github.com/kash-talel/shush/issues/304)) ([146d9c7](https://github.com/kash-talel/shush/commit/146d9c7279e57f17a321b031812d6e82a54b292d))
+* **#305:** unlink every worktree junction; wider kit floor ([#307](https://github.com/kash-talel/shush/issues/307)) ([4ea4217](https://github.com/kash-talel/shush/commit/4ea4217bd7803fa4cc8ec42422adaf99b4c7ad21))
+* **#308:** kit scripts no longer crash on harmless git/gh stderr ([#309](https://github.com/kash-talel/shush/issues/309)) ([4287c5c](https://github.com/kash-talel/shush/commit/4287c5c27c3ff4ebbee37c1d3a21d8b42a02c5ba))
+* **#325:** rekey keeps old blobs while .bak references them ([#327](https://github.com/kash-talel/shush/issues/327)) ([b8257d1](https://github.com/kash-talel/shush/commit/b8257d1a08e6585e266abf93af66d2801196f0b8))
+* **#326:** rekey follow-ups ([#333](https://github.com/kash-talel/shush/issues/333)) ([6f999d9](https://github.com/kash-talel/shush/commit/6f999d99f657b8fa780efcfabdc31082dff34427))
+* **#328:** rekey deletes v&lt;N&gt;.bak copies with the old backup ([#330](https://github.com/kash-talel/shush/issues/330)) ([f8d65cb](https://github.com/kash-talel/shush/commit/f8d65cb0eedcff9486ec3ce80503373228a4f70f))
+* **#331:** rekey reports old backup copies it could not delete ([#332](https://github.com/kash-talel/shush/issues/332)) ([de0534c](https://github.com/kash-talel/shush/commit/de0534caa959f0ed20a67f1728ca13fffa04191e))
+* **issue:** stop leaking cargo slots; don't park issues on setup failures ([#267](https://github.com/kash-talel/shush/issues/267)) ([2307b81](https://github.com/kash-talel/shush/commit/2307b81a22319ce7914403e081d516aa5c17ee2b))
+
 ## [0.2.0](https://github.com/kash-talel/shush/compare/v0.1.2...v0.2.0) (2026-11-25)
 
 
