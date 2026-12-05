@@ -475,14 +475,30 @@ pub fn remove_premigration_copies(path: &Path) -> bool {
     let mut all_gone = true;
     for v in 0..FORMAT_VERSION {
         for suffix in [format!("v{v}.bak"), format!("v{v}.bak.tmp")] {
-            match fs::remove_file(sibling(path, &suffix)) {
-                Ok(()) => {}
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(_) => all_gone = false,
+            if !remove_with_retry(&sibling(path, &suffix)) {
+                all_gone = false;
             }
         }
     }
     all_gone
+}
+
+/// Removes `path`, retrying briefly while another process (antivirus, an
+/// indexer, a sync client) holds it. A missing file counts as removed.
+pub fn remove_with_retry(path: &Path) -> bool {
+    const ATTEMPTS: u32 = 10;
+    let mut attempt = 0;
+    loop {
+        match fs::remove_file(path) {
+            Ok(()) => return true,
+            Err(e) if e.kind() == ErrorKind::NotFound => return true,
+            Err(e) if attempt + 1 < ATTEMPTS && is_transient(&e) => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(25 * u64::from(attempt)));
+            }
+            Err(_) => return false,
+        }
+    }
 }
 
 fn rename_with_retry(from: &Path, to: &Path) -> Result<(), VaultError> {

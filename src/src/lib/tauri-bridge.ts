@@ -546,7 +546,7 @@ export interface RekeyRequest {
   newKeyfile: KeyfileChoice;
   cipherId: number;
   kdf: KdfParams;
-  /** Also delete `vault.shush.bak`, which holds the vault under the old credentials. */
+  /** Also delete `vault.shush.bak` and any `vault.shush.v<N>.bak`, which hold the vault under the old credentials. */
   deleteBak: boolean;
 }
 

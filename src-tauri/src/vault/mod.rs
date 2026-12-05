@@ -1442,11 +1442,18 @@ mod tests {
         opened.refresh(&path).unwrap();
         let copy = container::sibling(&path, "v2.bak");
         assert!(copy.exists());
+        let v1 = container::sibling(&path, "v1.bak");
+        let tmp = container::sibling(&path, "v2.bak.tmp");
+        std::fs::write(&v1, b"old").unwrap();
+        std::fs::write(&tmp, b"old").unwrap();
         assert!(container::remove_premigration_copies(&path));
-        assert!(!copy.exists());
+        assert!(!copy.exists() && !v1.exists() && !tmp.exists());
         assert!(path.exists());
         // Nothing left to remove is not a failure.
         assert!(container::remove_premigration_copies(&path));
+        // A copy that cannot be removed is reported.
+        std::fs::create_dir(&copy).unwrap();
+        assert!(!container::remove_premigration_copies(&path));
     }
 
     #[test]

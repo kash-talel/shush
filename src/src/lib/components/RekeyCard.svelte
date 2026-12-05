@@ -95,7 +95,9 @@
         kdf,
         deleteBak,
       });
-      result = "Credentials changed. Backups and older copies of the vault still open with the old password.";
+      result = deleteBak
+        ? "Credentials changed. Exported backups still open with the old password."
+        : "Credentials changed. Backups and older copies of the vault still open with the old password.";
       current = "";
       password = "";
       confirm = "";

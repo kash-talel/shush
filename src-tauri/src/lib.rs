@@ -1574,7 +1574,8 @@ async fn rekey_vault(
         new_keyfile: KeyfileChoice,
         cipher_id: u8,
         kdf: KdfParams,
-        /// Remove `vault.shush.bak` (it holds the vault under the old credentials).
+        /// Remove `vault.shush.bak` and the pre-migration copies `vault.shush.v<N>.bak`
+        /// (they hold the vault under the old credentials).
         delete_bak: bool,
     }
     let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 2)?;
@@ -1659,7 +1660,9 @@ async fn rekey_vault(
                     &target,
                 )?;
                 if meta.delete_bak {
-                    let _ = std::fs::remove_file(vault::container::sibling(&path, "bak"));
+                    let _ = vault::container::remove_with_retry(&vault::container::sibling(
+                        &path, "bak",
+                    ));
                     // The pre-migration copies open with the old credentials too.
                     let _ = vault::container::remove_premigration_copies(&path);
                 }
