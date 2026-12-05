@@ -149,6 +149,9 @@
       await load();
     } catch (e) {
       error = toCmdError(e);
+      if (viaRecovery && error.code === "WRONG_CREDENTIALS") {
+        error = { code: error.code, message: "Wrong current password or recovery code." };
+      }
     } finally {
       busy = false;
       armed = false;
@@ -185,6 +188,12 @@
               reset();
               // The keyfile cannot be kept without the file: pick a replacement or remove it.
               if (lostKeyfile && keyfileMode === "keep") keyfileMode = "replace";
+              // Unticked: back to the default choice, and the code is held only while needed.
+              if (!lostKeyfile) {
+                keyfileMode = "keep";
+                newKeyfile = null;
+                if (recovery !== "keep") carriedCode = "";
+              }
             }}
           />
           <span>I lost my keyfile: use my recovery code instead</span>
