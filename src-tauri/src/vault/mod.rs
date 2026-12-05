@@ -110,6 +110,12 @@ pub enum VaultError {
     /// does not hold (docs/FORMAT.md, Vault lifecycle).
     #[error("remove the duress password before changing the vault's credentials")]
     RekeyWithDuress,
+    /// An attachment file is damaged or missing its key; a rekey cannot
+    /// re-seal it. Names the file so the user can remove it.
+    #[error(
+        "the attachment \"{0}\" is damaged and cannot be re-encrypted; remove it and try again"
+    )]
+    AttachmentUnreadable(String),
     /// Underlying cryptographic failure.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
@@ -223,6 +229,44 @@ impl std::fmt::Debug for OpenVault {
             .field("items", &self.data.items.len())
             .finish_non_exhaustive()
     }
+}
+
+/// Keys derived for a rekey (see [`OpenVault::rekey_header`]); wiped on drop.
+pub struct RekeyDerived {
+    before: Header,
+    current: SecretKey,
+    new_header: Header,
+    new_master: SecretKey,
+}
+
+/// Runs both Argon2id derivations of a rekey against `before` (from
+/// [`OpenVault::rekey_header`]). Slow: call it outside the vault-state lock.
+pub fn derive_rekey(
+    before: &Header,
+    current_password: &[u8],
+    current_keyfile: Option<&KeyfileDigest>,
+    target: &RekeyTarget<'_>,
+) -> Result<RekeyDerived, VaultError> {
+    let current = derive_master_key(current_password, current_keyfile, &before.salt, &before.kdf)?;
+    let new_header = Header {
+        kind: FileKind::Vault,
+        suite: target.suite,
+        keyfile_required: target.keyfile.is_some(),
+        kdf: target.kdf,
+        salt: kdf::generate_salt()?,
+    };
+    let new_master = derive_master_key(
+        target.password.unwrap_or(current_password),
+        target.keyfile,
+        &new_header.salt,
+        &new_header.kdf,
+    )?;
+    Ok(RekeyDerived {
+        before: before.clone(),
+        current,
+        new_header,
+        new_master,
+    })
 }
 
 /// Runs the unlock derivation for a keyfile-backup check (issue #220) against
@@ -640,41 +684,51 @@ impl OpenVault {
         target: &RekeyTarget<'_>,
         delete_bak: bool,
     ) -> Result<Vec<PathBuf>, VaultError> {
+        let before = self.rekey_header(current_keyfile.is_some())?;
+        let derived = derive_rekey(&before, current_password, current_keyfile, target)?;
+        self.rekey_with(path, derived, delete_bak)
+    }
+
+    /// The header a rekey derives against, so the caller can run the slow
+    /// KDF ([`derive_rekey`]) without holding the vault-state lock. Applies
+    /// the refusals that need no derivation.
+    pub fn rekey_header(&self, have_keyfile: bool) -> Result<Header, VaultError> {
         if self.duress_enabled() {
             return Err(VaultError::RekeyWithDuress);
         }
-        match (self.header.keyfile_required, current_keyfile.is_some()) {
+        match (self.header.keyfile_required, have_keyfile) {
             (true, false) => return Err(VaultError::KeyfileRequired),
             (false, true) => return Err(VaultError::KeyfileNotExpected),
             _ => {}
         }
-        let current = derive_master_key(
-            current_password,
-            current_keyfile,
-            &self.header.salt,
-            &self.header.kdf,
-        )?;
-        if !VaultKeys::derive(&current)
+        Ok(self.header.clone())
+    }
+
+    /// Second half of [`Self::rekey`]: checks the derived current key against
+    /// this session (and that the header is still the one derived against),
+    /// then re-seals and saves. Fast apart from the attachments.
+    pub fn rekey_with(
+        &mut self,
+        path: &Path,
+        derived: RekeyDerived,
+        delete_bak: bool,
+    ) -> Result<Vec<PathBuf>, VaultError> {
+        self.rekey_header(derived.before.keyfile_required)?;
+        if derived.before != self.header {
+            // Another reload changed the credentials meanwhile.
+            return Err(VaultError::ChangedOnDisk);
+        }
+        if !VaultKeys::derive(&derived.current)
             .canary_key()
             .ct_eq(self.keys.canary_key())
         {
             return Err(VaultError::Crypto(CryptoError::WrongCredentials));
         }
-        drop(current);
-
-        let header = Header {
-            kind: FileKind::Vault,
-            suite: target.suite,
-            keyfile_required: target.keyfile.is_some(),
-            kdf: target.kdf,
-            salt: kdf::generate_salt()?,
-        };
-        let master = derive_master_key(
-            target.password.unwrap_or(current_password),
-            target.keyfile,
-            &header.salt,
-            &header.kdf,
-        )?;
+        let RekeyDerived {
+            new_header: header,
+            new_master: master,
+            ..
+        } = derived;
         let keys = VaultKeys::derive(&master);
         drop(master);
 

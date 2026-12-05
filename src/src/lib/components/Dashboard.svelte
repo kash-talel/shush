@@ -36,12 +36,14 @@
     onlockforget,
     oncopied,
     hotkey = null,
+    onrekeyed,
   }: {
     summary?: VaultSummary | null;
     onlock: () => void;
     onlockforget: () => void;
     oncopied: (seconds: number) => void;
     hotkey?: string | null;
+    onrekeyed?: (summary: VaultSummary) => void;
   } = $props();
 
   const readOnly = $derived(summary?.read_only ?? false);
@@ -404,7 +406,7 @@
       </div>
     {/if}
     {#if mode.kind === "backup"}
-      <BackupPanel {readOnly} onimported={refresh} />
+      <BackupPanel {readOnly} onimported={refresh} {onrekeyed} />
     {:else if mode.kind === "create"}
       <ItemEditor kind={mode.itemKind} {folders} defaultFolderId={folderFilter} onsave={save} oncancel={() => (mode = { kind: "view" })} onrefresh={refresh} />
     {:else if mode.kind === "edit" && detail}

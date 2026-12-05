@@ -266,7 +266,8 @@ pub fn reseal_all(
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(e) => return Err(e.into()),
                 };
-                let plain = open_blob(old_keys, old_salt, &a.id, &bytes)?;
+                let plain = open_blob(old_keys, old_salt, &a.id, &bytes)
+                    .map_err(|_| VaultError::AttachmentUnreadable(a.filename.clone()))?;
                 let fresh = new_id();
                 let sealed =
                     seal_blob(new_keys, new_header.suite, &new_header.salt, &fresh, &plain)?;
@@ -677,6 +678,30 @@ mod tests {
             data
         );
         assert_eq!(std::fs::read_dir(blob_dir(&path)).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn rekey_names_a_corrupt_attachment() {
+        let (_d, path, mut v, item) = setup();
+        let att = v
+            .add_attachment(&path, &item, "broken.pdf", "application/pdf", b"data")
+            .unwrap();
+        std::fs::write(blob_path(&path, &att.id).unwrap(), b"garbage garbage").unwrap();
+        let target = crate::vault::RekeyTarget {
+            password: Some(b"fresh pw"),
+            keyfile: None,
+            suite: CipherSuite::XChaCha20Poly1305,
+            kdf: KdfParams {
+                mem_kib: 1024,
+                iterations: 1,
+                parallelism: 1,
+            },
+        };
+        let err = v.rekey(&path, b"pw", None, &target, true).unwrap_err();
+        assert!(matches!(&err, VaultError::AttachmentUnreadable(n) if n == "broken.pdf"));
+        // The session keeps its old keys.
+        assert!(v.read_attachment(&path, &att.id).is_err());
+        v.rekey_header(false).unwrap();
     }
 
     #[test]

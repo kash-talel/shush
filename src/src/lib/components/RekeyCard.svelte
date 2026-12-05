@@ -12,13 +12,14 @@
     type CmdError,
     type KdfParams,
     type KeyfileInfo,
+    type VaultSummary,
   } from "../tauri-bridge";
 
   // Change credentials (issue #149): new password, keyfile add / remove, cipher, KDF cost.
   // Rust re-derives the current credentials, draws a new salt and re-seals the vault and
   // every attachment. Refused while a duress password is set.
   type KeyfileMode = "keep" | "remove" | "replace";
-  let { onchanged }: { onchanged: () => void } = $props();
+  let { onchanged }: { onchanged: (summary: VaultSummary) => void } = $props();
 
   let ciphers = $state<CipherInfo[]>([]);
   let keyfileRequired = $state(false);
@@ -113,7 +114,7 @@
       newKeyfile = null;
       // The old keyfile no longer opens the vault (it was removed or replaced).
       currentKeyfile = null;
-      onchanged();
+      onchanged(done.summary);
       await load();
     } catch (e) {
       error = toCmdError(e);
