@@ -1432,6 +1432,24 @@ mod tests {
     }
 
     #[test]
+    fn remove_premigration_copies_removes_every_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let v = OpenVault::create(b"pw", None, FAST).unwrap();
+        let v2 = container::seal(&v.header, &v.keys, &encode_json(v.data()).unwrap()).unwrap();
+        std::fs::write(&path, &v2).unwrap();
+        let mut opened = unlock_file(&path, b"pw").unwrap();
+        opened.refresh(&path).unwrap();
+        let copy = container::sibling(&path, "v2.bak");
+        assert!(copy.exists());
+        assert!(container::remove_premigration_copies(&path));
+        assert!(!copy.exists());
+        assert!(path.exists());
+        // Nothing left to remove is not a failure.
+        assert!(container::remove_premigration_copies(&path));
+    }
+
+    #[test]
     fn failed_premigration_copy_leaves_the_old_vault_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.shush");

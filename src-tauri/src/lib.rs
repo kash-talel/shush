@@ -1660,6 +1660,8 @@ async fn rekey_vault(
                 )?;
                 if meta.delete_bak {
                     let _ = std::fs::remove_file(vault::container::sibling(&path, "bak"));
+                    // The pre-migration copies open with the old credentials too.
+                    let _ = vault::container::remove_premigration_copies(&path);
                 }
                 Ok(summary(&path, &u.vault, u.read_only))
             })

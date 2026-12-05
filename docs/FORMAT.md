@@ -129,7 +129,9 @@ destroys any hidden second slot.
 **Old backups.** `.shushbackup` files and old `vault.shush.bak` copies stay decryptable with the
 credentials they were made under. Changing a password does not protect against someone who already
 holds an older copy and the old password. The UI must say so at the moment of the change and offer to
-delete the stale `.bak`. A `.bak` is overwritten by the next save, so it holds the pre-change vault only
+delete the stale `.bak`; deleting on rekey also removes the permanent pre-migration copies
+`vault.shush.v<N>.bak` (issue #328), which open with the old credentials too. If those are kept, their
+attachment blobs are removed by the rekey and they are only good for the vault data. A `.bak` is overwritten by the next save, so it holds the pre-change vault only
 until then.
 
 **Keyfile add/remove.** Sets or clears `FLAGS` bit 0 and changes the Argon2 `secret` input; it is a
