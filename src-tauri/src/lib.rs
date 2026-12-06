@@ -1406,6 +1406,19 @@ fn unlock_into_state(
     path: PathBuf,
     open: impl FnOnce(&Path) -> Result<OpenVault, CmdError>,
 ) -> Result<VaultSummary, CmdError> {
+    let s = install_unlocked(app, path.clone(), open)?;
+    // Best effort: a cancelled Hello prompt only means no quick unlock.
+    hello_arm_after_password_unlock(app, &path);
+    Ok(s)
+}
+
+/// The steps every unlock shares: ticket, lock or read-only mode, open,
+/// refresh, orphan gc, install. Does not arm Hello (a Hello unlock must not).
+fn install_unlocked(
+    app: &tauri::AppHandle,
+    path: PathBuf,
+    open: impl FnOnce(&Path) -> Result<OpenVault, CmdError>,
+) -> Result<VaultSummary, CmdError> {
     let state = app.state::<VaultState>();
     let ticket = state.begin_unlock();
     // Taken before reading the file, so the snapshot we load cannot be
@@ -1451,8 +1464,6 @@ fn unlock_into_state(
             },
         )
         .map_err(|_| CmdError::new("LOCKED_DURING_UNLOCK", "Vault was locked while opening."))?;
-    // Best effort: a cancelled Hello prompt only means no quick unlock.
-    hello_arm_after_password_unlock(app, &path);
     Ok(s)
 }
 
@@ -1969,6 +1980,21 @@ fn hello_error(e: vault::hello::HelloError) -> CmdError {
     CmdError::new(code, msg)
 }
 
+/// A positive Hello check is cached (a blocking WinRT call, polled by the
+/// unlock screen, issue #247). A negative one is not: it may be a transient
+/// error or Hello may be set up while the app runs.
+fn hello_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if SUPPORTED.get().is_some() {
+        return true;
+    }
+    let ok = os::win_hello::is_supported();
+    if ok {
+        let _ = SUPPORTED.set(());
+    }
+    ok
+}
+
 /// Arms a Hello session right after a successful password unlock when the
 /// vault has Hello turned on (spec section 6). Never after a Hello unlock.
 fn hello_arm_after_password_unlock(app: &tauri::AppHandle, path: &Path) {
@@ -1983,7 +2009,7 @@ fn hello_arm_after_password_unlock(app: &tauri::AppHandle, path: &Path) {
     }) else {
         return;
     };
-    if !enabled || !os::win_hello::is_supported() {
+    if !enabled || !hello_supported() {
         return;
     }
     let Some(keys) = state.with(|u| u.vault.keys().export()) else {
@@ -2027,7 +2053,7 @@ async fn hello_status(app: tauri::AppHandle) -> Result<HelloStatus, CmdError> {
             (s.enable_windows_hello, s.hello_session_max_hours)
         });
         Ok(HelloStatus {
-            supported: os::win_hello::is_supported(),
+            supported: hello_supported(),
             enabled: open.map(|o| o.0),
             max_hours: open.map(|o| o.1),
             armed: info.is_some(),
@@ -2044,6 +2070,7 @@ async fn hello_set_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), C
     blocking(move || {
         let hello = app.state::<vault::hello::HelloState>();
         if enabled {
+            // Fresh check: the cache cannot see Hello removed while the app runs.
             if !os::win_hello::is_supported() {
                 return Err(CmdError::new(
                     "HELLO_UNSUPPORTED",
@@ -2110,57 +2137,21 @@ async fn hello_unlock(
     app.state::<vault::hello::HelloState>()
         .evict_unless_vault(&hello_vault_id(&path));
     blocking(move || {
-        let state = app.state::<VaultState>();
-        let ticket = state.begin_unlock();
-        let (lock, read_only) = {
-            let file_ro = std::fs::metadata(&path)
-                .map(|m| m.permissions().readonly())
-                .unwrap_or(false);
-            if file_ro {
-                (None, true)
-            } else {
-                match vault::lock::VaultLock::try_acquire(&path)? {
-                    Some(lock) => (Some(lock), false),
-                    None => (None, true),
-                }
-            }
-        };
-        // The file we check and open is the one we hold the lock on.
-        let bytes = vault::read_vault_file(&path)?;
-        let hh = vault::hello::header_hash(&bytes);
-        let keys = app
-            .state::<vault::hello::HelloState>()
-            .unlock_keys(
-                &os::win_hello::WinHelloSigner,
-                &vault::hello::SystemClock,
-                &hello_vault_id(&path),
-                &hh,
-            )
-            .map_err(hello_error)?;
-        let mut vault = OpenVault::unlock_with_keys(&bytes, keys)?;
-        // See `unlock`: no gc while `.bak` may be stale (issue #325).
-        let mut bak_current = true;
-        if !read_only && vault.is_current_format() {
-            bak_current = vault.refresh(&path).is_ok();
-        }
-        if !read_only && bak_current {
-            vault::attachments::gc_orphans(&path, vault.data());
-        }
-        let s = summary(&path, &vault, read_only);
-        state
-            .finish_unlock(
-                ticket,
-                Unlocked {
-                    path,
-                    vault,
-                    lock,
-                    read_only,
-                },
-            )
-            .map_err(|_| {
-                CmdError::new("LOCKED_DURING_UNLOCK", "Vault was locked while opening.")
-            })?;
-        Ok(s)
+        install_unlocked(&app, path, |path| {
+            // The file we check and open is the one we hold the lock on.
+            let bytes = vault::read_vault_file(path)?;
+            let hh = vault::hello::header_hash(&bytes);
+            let keys = app
+                .state::<vault::hello::HelloState>()
+                .unlock_keys(
+                    &os::win_hello::WinHelloSigner,
+                    &vault::hello::SystemClock,
+                    &hello_vault_id(path),
+                    &hh,
+                )
+                .map_err(hello_error)?;
+            Ok(OpenVault::unlock_with_keys(&bytes, keys)?)
+        })
     })
     .await
 }

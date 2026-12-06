@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { ArrowLeft, LoaderCircle, TriangleAlert } from "@lucide/svelte";
   import Spindle from "./Spindle.svelte";
   import PasswordField from "./PasswordField.svelte";
   import KeyfileAttach from "./KeyfileAttach.svelte";
   import VaultShelf from "./VaultShelf.svelte";
   import {
+    AUTO_LOCK_EVENT,
     describeAutoLock,
     discardVaultSibling,
     formatHelloLeft,
@@ -102,13 +104,19 @@
   // (spec section 8). Otherwise the screen does not mention Hello.
   let helloLeft = $state<number | null>(null);
 
+  // Refreshes can overlap (interval, lock event): only the newest one writes,
+  // so an answer read before an eviction cannot bring the button back.
+  let helloSeq = 0;
   async function refreshHello() {
+    const seq = ++helloSeq;
+    let left: number | null = null;
     try {
       const h = await helloStatus();
-      helloLeft = h.armed ? h.seconds_left : null;
+      left = h.armed ? h.seconds_left : null;
     } catch {
-      helloLeft = null;
+      left = null;
     }
+    if (seq === helloSeq) helloLeft = left;
   }
 
   async function helloSubmit() {
@@ -221,7 +229,13 @@
     void refreshHello();
     // Keeps the countdown honest and hides the button when the session expires.
     const t = setInterval(() => void refreshHello(), 30_000);
-    return () => clearInterval(t);
+    // "Lock & forget" on an already locked vault does not remount this screen:
+    // drop a stale button at once (issue #247).
+    const unlisten = listen(AUTO_LOCK_EVENT, () => void refreshHello());
+    return () => {
+      clearInterval(t);
+      void unlisten.then((f) => f());
+    };
   });
 </script>
 
