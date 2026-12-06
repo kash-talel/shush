@@ -109,6 +109,7 @@
     <div>
       <span class="mb-1.5 block text-xs font-medium text-caution">The duress password uses this vault's keyfile too</span>
       <KeyfileAttach bind:keyfile required acceptDrop={false} onerror={(e) => (error = e)} />
+      <p class="mt-1.5 text-xs text-zinc-400" role="note">Lost the keyfile? Replace it first under "Change password, keyfile or encryption" (your recovery code works there). A duress password set without the keyfile could never open.</p>
     </div>
   {/if}
   {#if confirm.length > 0 && password !== confirm}

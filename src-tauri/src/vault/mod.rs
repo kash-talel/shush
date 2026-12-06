@@ -2213,4 +2213,40 @@ mod tests {
             .unwrap();
         assert!(OpenVault::recover(&read_vault_file(&path).unwrap(), b"real pw", &code).is_ok());
     }
+
+    #[test]
+    fn a_recovery_session_sets_duress_with_k_from_the_envelope() {
+        // Issue #339: `K` unsealed from the envelope stands in for the lost
+        // keyfile in `set_duress`, which still checks it against the session.
+        let kf = keyfile::digest_bytes(b"usb").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.shush");
+        let code = RecoveryCode::generate().unwrap();
+        create_vault_file_with_recovery(&path, b"real pw", Some(&kf), FAST, Some(&code)).unwrap();
+        let mut v =
+            OpenVault::recover(&read_vault_file(&path).unwrap(), b"real pw", &code).unwrap();
+        let header = v.keyfile_check_header().unwrap();
+        let k = envelope::open(&header, b"real pw", &code).unwrap();
+
+        // A wrong current password fails closed even with the right `K`.
+        assert_eq!(
+            v.set_duress(&path, b"wrong pw", b"duress pw", Some(&k)),
+            Err(VaultError::Crypto(CryptoError::WrongCredentials))
+        );
+        v.set_duress(&path, b"real pw", b"duress pw", Some(&k))
+            .unwrap();
+        let bytes = read_vault_file(&path).unwrap();
+        assert!(OpenVault::unlock(&bytes, b"duress pw", Some(&kf)).is_ok());
+        assert!(OpenVault::unlock(&bytes, b"real pw", Some(&kf)).is_ok());
+
+        // A decoy session given the real password and code derives the real
+        // `K`, but its own keys do not match: it cannot overwrite anything.
+        let mut decoy = unlock_file_kf(&path, b"duress pw", &kf);
+        let header = decoy.keyfile_check_header().unwrap();
+        let k = envelope::open(&header, b"real pw", &code).unwrap();
+        assert_eq!(
+            decoy.set_duress(&path, b"real pw", b"other pw", Some(&k)),
+            Err(VaultError::Crypto(CryptoError::WrongCredentials))
+        );
+    }
 }
