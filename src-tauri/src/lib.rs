@@ -2358,6 +2358,7 @@ fn webview_data_dir() -> Option<PathBuf> {
 ///    alongside the scratch vault.
 /// 3. Otherwise returns `None`, falling back to Tauri's local data directory
 ///    (which uses the debug identifier in debug builds).
+#[cfg(any(debug_assertions, test))]
 fn resolve_webview_data_dir(
     wv_env: Option<std::ffi::OsString>,
     vault_env: Option<std::ffi::OsString>,
