@@ -1598,19 +1598,12 @@ async fn set_duress_password(
     #[serde(rename_all = "camelCase")]
     struct Meta {
         keyfile_path: Option<String>,
-        /// The keyfile is lost: the recovery code (third secret) stands in
-        /// for it, as in `rekey_vault` (issue #339).
-        #[serde(default)]
-        via_recovery: bool,
     }
-    let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 3)?;
-    let via_recovery = meta.via_recovery;
-    let keyfile_path = meta.keyfile_path.filter(|_| !via_recovery);
-    // Frame order: current password, the new duress password, then the
-    // recovery code (empty unless `via_recovery`).
-    let code = secrets.pop().expect("three secrets");
-    let password = secrets.pop().expect("three secrets");
-    let current_password = secrets.pop().expect("three secrets");
+    let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 2)?;
+    let keyfile_path = meta.keyfile_path;
+    // Frame order: current password, then the new duress password.
+    let password = secrets.pop().expect("two secrets");
+    let current_password = secrets.pop().expect("two secrets");
     blocking(move || {
         let normalized =
             crypto::kdf::normalize_password(password.as_slice()).map_err(VaultError::from)?;
@@ -1620,34 +1613,9 @@ async fn set_duress_password(
                 format!("Use a duress password of at least {MIN_PASSWORD_CHARS} characters."),
             ));
         }
-        let mut digest = keyfile_path
+        let digest = keyfile_path
             .map(|p| crypto::keyfile::digest_file(Path::new(&p)).map_err(keyfile_error))
             .transpose()?;
-        if via_recovery {
-            let code = crypto::RecoveryCode::parse(
-                std::str::from_utf8(code.as_slice())
-                    .map_err(|_| VaultError::from(CryptoError::InvalidRecoveryCode))?,
-            )
-            .map_err(VaultError::from)?;
-            let header = app
-                .state::<VaultState>()
-                .with(|u| {
-                    if u.read_only {
-                        return Err(read_only_err());
-                    }
-                    Ok(u.vault.keyfile_check_header()?)
-                })
-                .unwrap_or_else(|| Err(locked()))?;
-            // Unseal `K` from the envelope (one Argon2id run, outside the
-            // lock). `set_duress` still checks the result against this
-            // session's own keys, so a decoy session or a wrong password or
-            // code fails closed.
-            digest = Some(vault::envelope::open(
-                &header,
-                current_password.as_slice(),
-                &code,
-            )?);
-        }
         app.state::<VaultState>()
             .with_mut(|u| {
                 if u.read_only {
