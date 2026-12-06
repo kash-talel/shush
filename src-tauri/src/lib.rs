@@ -1980,8 +1980,6 @@ fn hello_error(e: vault::hello::HelloError) -> CmdError {
     CmdError::new(code, msg)
 }
 
-/// Arms a Hello session right after a successful password unlock when the
-/// vault has Hello turned on (spec section 6). Never after a Hello unlock.
 /// A positive Hello check is cached (a blocking WinRT call, polled by the
 /// unlock screen, issue #247). A negative one is not: it may be a transient
 /// error or Hello may be set up while the app runs.
@@ -1997,6 +1995,8 @@ fn hello_supported() -> bool {
     ok
 }
 
+/// Arms a Hello session right after a successful password unlock when the
+/// vault has Hello turned on (spec section 6). Never after a Hello unlock.
 fn hello_arm_after_password_unlock(app: &tauri::AppHandle, path: &Path) {
     let vault_id = hello_vault_id(path);
     // Unlocking another vault is a vault switch, even when that vault has Hello off.
@@ -2070,7 +2070,8 @@ async fn hello_set_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), C
     blocking(move || {
         let hello = app.state::<vault::hello::HelloState>();
         if enabled {
-            if !hello_supported() {
+            // Fresh check: the cache cannot see Hello removed while the app runs.
+            if !os::win_hello::is_supported() {
                 return Err(CmdError::new(
                     "HELLO_UNSUPPORTED",
                     "Windows Hello is not set up on this PC.",

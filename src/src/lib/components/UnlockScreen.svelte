@@ -104,13 +104,19 @@
   // (spec section 8). Otherwise the screen does not mention Hello.
   let helloLeft = $state<number | null>(null);
 
+  // Refreshes can overlap (interval, lock event): only the newest one writes,
+  // so an answer read before an eviction cannot bring the button back.
+  let helloSeq = 0;
   async function refreshHello() {
+    const seq = ++helloSeq;
+    let left: number | null = null;
     try {
       const h = await helloStatus();
-      helloLeft = h.armed ? h.seconds_left : null;
+      left = h.armed ? h.seconds_left : null;
     } catch {
-      helloLeft = null;
+      left = null;
     }
+    if (seq === helloSeq) helloLeft = left;
   }
 
   async function helloSubmit() {
