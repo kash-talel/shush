@@ -28,14 +28,26 @@
   let result = $state<string | null>(null);
   let error = $state<CmdError | null>(null);
 
+  let formatVersion = $state(0);
+  let lostKeyfile = $state(false);
+  let recoveryCode = $state("");
+
+  // Only a v4 keyfile vault can have a recovery code to stand in for the keyfile (issue #339).
+  const canRecover = $derived(keyfileRequired && formatVersion >= 4);
+  const viaRecovery = $derived(lostKeyfile && canRecover);
   const canSet = $derived(
-    current.length > 0 && password.length >= 8 && password === confirm && (!keyfileRequired || keyfile !== null),
+    current.length > 0 &&
+      password.length >= 8 &&
+      password === confirm &&
+      (!keyfileRequired || (viaRecovery ? recoveryCode.trim().length > 0 : keyfile !== null)),
   );
 
   async function load() {
     try {
       enabled = await duressStatus();
-      keyfileRequired = (await vaultStatus()).keyfile_required ?? false;
+      const status = await vaultStatus();
+      keyfileRequired = status.keyfile_required ?? false;
+      formatVersion = status.format_version ?? 0;
       inSyncFolder = await vaultInSyncFolder();
     } catch (e) {
       error = toCmdError(e);
@@ -53,10 +65,11 @@
     error = null;
     result = null;
     try {
-      await setDuressPassword(current, password, keyfile?.path ?? null);
+      await setDuressPassword(current, password, viaRecovery ? null : (keyfile?.path ?? null), viaRecovery ? recoveryCode : null);
       enabled = true;
       result = "Duress password set. It opens an empty vault: add a few believable logins there.";
       current = "";
+      recoveryCode = "";
       password = "";
       confirm = "";
     } catch (e) {
@@ -108,7 +121,26 @@
   {#if keyfileRequired}
     <div>
       <span class="mb-1.5 block text-xs font-medium text-caution">The duress password uses this vault's keyfile too</span>
-      <KeyfileAttach bind:keyfile required acceptDrop={false} onerror={(e) => (error = e)} />
+      {#if !viaRecovery}
+        <KeyfileAttach bind:keyfile required acceptDrop={false} onerror={(e) => (error = e)} />
+      {/if}
+      {#if canRecover}
+        <label class="mt-1.5 flex items-start gap-2 text-xs text-zinc-300">
+          <input
+            type="checkbox"
+            bind:checked={lostKeyfile}
+            class="mt-0.5"
+            onchange={() => {
+              armed = false;
+              if (!lostKeyfile) recoveryCode = "";
+            }}
+          />
+          <span>I lost my keyfile: use my recovery code instead</span>
+        </label>
+        {#if viaRecovery}
+          <PasswordField id="duress-recovery" label="Recovery code" autocomplete="off" placeholder="XXXX-XXXX-…" bind:value={recoveryCode} oninput={() => (armed = false)} />
+        {/if}
+      {/if}
     </div>
   {/if}
   {#if confirm.length > 0 && password !== confirm}

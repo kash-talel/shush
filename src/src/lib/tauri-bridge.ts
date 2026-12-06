@@ -543,7 +543,14 @@ export const setDuressPassword = (
   currentPassword: string,
   password: string,
   keyfilePath: string | null,
-) => invokeWithSecrets<void>("set_duress_password", { keyfilePath }, [currentPassword, password]);
+  /** The keyfile is lost (issue #339): the recovery code stands in for it. */
+  recoveryCode: string | null = null,
+) =>
+  invokeWithSecrets<void>("set_duress_password", { keyfilePath, viaRecovery: recoveryCode !== null }, [
+    currentPassword,
+    password,
+    recoveryCode ?? "",
+  ]);
 /** True when the password and the keyfile copy open the currently unlocked slot (issue #220). */
 export const verifyKeyfileBackup = (password: string, keyfilePath: string) =>
   invokeWithSecrets<boolean>("verify_keyfile_backup", { keyfilePath }, [password]);
