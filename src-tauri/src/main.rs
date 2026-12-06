@@ -23,6 +23,7 @@ fn main() {
         }));
     }
 
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut context = tauri::generate_context!();
     #[cfg(debug_assertions)]
     {
