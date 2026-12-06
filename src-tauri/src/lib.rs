@@ -1982,11 +1982,19 @@ fn hello_error(e: vault::hello::HelloError) -> CmdError {
 
 /// Arms a Hello session right after a successful password unlock when the
 /// vault has Hello turned on (spec section 6). Never after a Hello unlock.
-/// Hello support does not change while the app runs, and the check is a
-/// blocking WinRT call, so it is made once (issue #247).
+/// A positive Hello check is cached (a blocking WinRT call, polled by the
+/// unlock screen, issue #247). A negative one is not: it may be a transient
+/// error or Hello may be set up while the app runs.
 fn hello_supported() -> bool {
-    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SUPPORTED.get_or_init(os::win_hello::is_supported)
+    static SUPPORTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if SUPPORTED.get().is_some() {
+        return true;
+    }
+    let ok = os::win_hello::is_supported();
+    if ok {
+        let _ = SUPPORTED.set(());
+    }
+    ok
 }
 
 fn hello_arm_after_password_unlock(app: &tauri::AppHandle, path: &Path) {
