@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1](https://github.com/kash-talel/shush/compare/v0.3.0...v0.3.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **#247:** Windows Hello follow-ups ([#344](https://github.com/kash-talel/shush/issues/344)) ([72c08d7](https://github.com/kash-talel/shush/commit/72c08d7afc84d350df9be7d8a3a216ac52f04562))
+* silence release-build dead_code and unused_mut warnings ([#342](https://github.com/kash-talel/shush/issues/342)) ([e8f8611](https://github.com/kash-talel/shush/commit/e8f861161ad70f101b77b83bec69699bc45adde6))
+
 ## [0.3.0](https://github.com/kash-talel/shush/compare/v0.2.0...v0.3.0) (2026-12-06)
 
 
