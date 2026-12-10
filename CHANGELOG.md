@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.1](https://github.com/kash-talel/shush/compare/v0.3.0...v0.3.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **#247:** Windows Hello follow-ups ([#344](https://github.com/kash-talel/shush/issues/344)) ([72c08d7](https://github.com/kash-talel/shush/commit/72c08d7afc84d350df9be7d8a3a216ac52f04562))
+* **#347:** model per role and agy usage-limit detection ([#369](https://github.com/kash-talel/shush/issues/369)) ([03fa6f7](https://github.com/kash-talel/shush/commit/03fa6f7ed8ec0b051d801c55531b6a181ce39cec))
+* **ci:** retry the Pages deploy once when the artifact lookup lags ([#371](https://github.com/kash-talel/shush/issues/371)) ([9824a3f](https://github.com/kash-talel/shush/commit/9824a3ff0f203d7cb89214c0602dae698601ada3))
+* silence release-build dead_code and unused_mut warnings ([#342](https://github.com/kash-talel/shush/issues/342)) ([e8f8611](https://github.com/kash-talel/shush/commit/e8f861161ad70f101b77b83bec69699bc45adde6))
+
 ## [0.3.0](https://github.com/kash-talel/shush/compare/v0.2.0...v0.3.0) (2026-12-06)
 
 
