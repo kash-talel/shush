@@ -1999,9 +1999,11 @@ fn hello_supported() -> bool {
 /// vault has Hello turned on (spec section 6). Never after a Hello unlock.
 fn hello_arm_after_password_unlock(app: &tauri::AppHandle, path: &Path) {
     let vault_id = hello_vault_id(path);
-    // Unlocking another vault is a vault switch, even when that vault has Hello off.
+    // Every password unlock drops the old session: another vault is a switch, and a
+    // duress unlock of the same file opens a different slot (spec: the session is
+    // bound to the slot opened by password). Re-armed below only if Hello is on.
     app.state::<vault::hello::HelloState>()
-        .evict_unless_vault(&vault_id);
+        .evict_for_password_unlock();
     let state = app.state::<VaultState>();
     let Some((enabled, hours)) = state.with(|u| {
         let s = &u.vault.data().settings;

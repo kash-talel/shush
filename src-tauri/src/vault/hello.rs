@@ -235,6 +235,13 @@ impl HelloState {
         }
     }
 
+    /// Wipes any session after a password unlock, even of the same file: the
+    /// slot that opened (real or duress) may differ from the one the session
+    /// was armed for. The caller re-arms only when the opened slot has Hello on.
+    pub fn evict_for_password_unlock(&self) {
+        Self::evict_locked(&mut self.guard(), EvictReason::VaultChanged);
+    }
+
     /// Wipes the session if it belongs to `vault_id` (vault removed or deleted).
     /// Also cancels an arming prompt that is open right now.
     pub fn evict_vault(&self, vault_id: &str) {
@@ -679,6 +686,20 @@ mod tests {
         armed(&state, &mock, &c);
         state.evict_vault(ID);
         assert!(!state.is_armed());
+    }
+
+    #[test]
+    fn password_unlock_evicts_a_session_of_the_same_file() {
+        // A duress unlock opens another slot of the same file with Hello off:
+        // the real slot's session must not survive it.
+        let (state, mock, c) = (HelloState::default(), Mock::default(), clock(0));
+        let (_v, _b, hh) = armed(&state, &mock, &c);
+        state.evict_for_password_unlock();
+        assert!(!state.is_armed());
+        assert_eq!(
+            state.unlock_keys(&mock, &c, ID, &hh).unwrap_err(),
+            HelloError::NoSession
+        );
     }
 
     #[test]
