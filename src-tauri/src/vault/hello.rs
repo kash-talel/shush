@@ -108,7 +108,8 @@ pub enum EvictReason {
     Suspend,
     /// "Lock & forget".
     LockAndForget,
-    /// Another vault was selected, or this one was removed or deleted.
+    /// Another vault was selected, this one was removed or deleted, or a
+    /// password unlock opened a slot (real or duress) of the file.
     VaultChanged,
     /// Sub-keys changed (password, keyfile, rekey, cipher, migration).
     KeysChanged,
@@ -232,6 +233,33 @@ impl HelloState {
         } else {
             // No session to wipe, but an `arm` in progress must not install one.
             g.generation += 1;
+        }
+    }
+
+    /// Wipes any session after a password unlock, even of the same file: the
+    /// slot that opened (real or duress) may differ from the one the session
+    /// was armed for. The caller re-arms only when the opened slot has Hello on.
+    pub fn evict_for_password_unlock(&self) {
+        Self::evict_locked(&mut self.guard(), EvictReason::VaultChanged);
+    }
+
+    /// The Hello step of every password unlock: wipes any session (see
+    /// [`Self::evict_for_password_unlock`]), then arms a new one only when
+    /// `arm` is given, i.e. the opened slot has Hello on. `arm` is
+    /// `(header_hash, sub_keys, max_hours)`.
+    pub fn after_password_unlock(
+        &self,
+        signer: &dyn HelloSigner,
+        clock: &dyn Clock,
+        vault_id: &str,
+        arm: Option<([u8; 32], &[u8], u32)>,
+    ) -> Result<(), HelloError> {
+        self.evict_for_password_unlock();
+        match arm {
+            Some((header_hash, sub_keys, max_hours)) => {
+                self.arm(signer, clock, vault_id, header_hash, sub_keys, max_hours)
+            }
+            None => Ok(()),
         }
     }
 
@@ -679,6 +707,54 @@ mod tests {
         armed(&state, &mock, &c);
         state.evict_vault(ID);
         assert!(!state.is_armed());
+    }
+
+    #[test]
+    fn password_unlock_evicts_a_session_of_the_same_file() {
+        // A duress unlock opens another slot of the same file with Hello off:
+        // the real slot's session must not survive it.
+        let (state, mock, c) = (HelloState::default(), Mock::default(), clock(0));
+        let (_v, _b, hh) = armed(&state, &mock, &c);
+        state.evict_for_password_unlock();
+        assert!(!state.is_armed());
+        assert_eq!(
+            state.unlock_keys(&mock, &c, ID, &hh).unwrap_err(),
+            HelloError::NoSession
+        );
+    }
+
+    #[test]
+    fn decoy_password_unlock_with_hello_off_drops_the_real_session() {
+        // #358: the real slot armed a session; a duress unlock of the same file
+        // (same vault id, same header hash) opens a slot with Hello off.
+        let (state, mock, c) = (HelloState::default(), Mock::default(), clock(0));
+        let (_v, _b, hh) = armed(&state, &mock, &c);
+        let prompts = mock.prompts.get();
+        state
+            .after_password_unlock(&mock, &c, ID, None)
+            .expect("no arming");
+        assert!(!state.is_armed());
+        assert_eq!(mock.prompts.get(), prompts, "Hello off: no prompt");
+        assert_eq!(
+            state.unlock_keys(&mock, &c, ID, &hh).unwrap_err(),
+            HelloError::NoSession
+        );
+    }
+
+    #[test]
+    fn password_unlock_with_hello_on_rearms_for_the_opened_slot() {
+        let (state, mock, c) = (HelloState::default(), Mock::default(), clock(0));
+        let (_v, _b, _hh) = armed(&state, &mock, &c);
+        // The decoy has Hello on: its session replaces the real one.
+        let (decoy, decoy_bytes) = vault();
+        let dh = header_hash(&decoy_bytes);
+        let keys = decoy.keys().export();
+        state
+            .after_password_unlock(&mock, &c, ID, Some((dh, &keys, 8)))
+            .expect("arm");
+        assert!(state.is_armed());
+        let k = state.unlock_keys(&mock, &c, ID, &dh).unwrap();
+        OpenVault::unlock_with_keys(&decoy_bytes, k).expect("decoy keys");
     }
 
     #[test]
