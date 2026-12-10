@@ -1406,7 +1406,15 @@ fn unlock_into_state(
     path: PathBuf,
     open: impl FnOnce(&Path) -> Result<OpenVault, CmdError>,
 ) -> Result<VaultSummary, CmdError> {
-    let s = install_unlocked(app, path.clone(), open)?;
+    let s = install_unlocked(app, path.clone(), |p| {
+        let v = open(p)?;
+        // The password opened a slot: drop any session now, before the vault is
+        // installed, so a later step that fails cannot leave a session armed for
+        // another slot of this file (#358). Re-armed below if Hello is on.
+        app.state::<vault::hello::HelloState>()
+            .evict_for_password_unlock();
+        Ok(v)
+    })?;
     // Best effort: a cancelled Hello prompt only means no quick unlock.
     hello_arm_after_password_unlock(app, &path);
     Ok(s)
@@ -2001,33 +2009,30 @@ fn hello_arm_after_password_unlock(app: &tauri::AppHandle, path: &Path) {
     let vault_id = hello_vault_id(path);
     // Every password unlock drops the old session: another vault is a switch, and a
     // duress unlock of the same file opens a different slot (spec: the session is
-    // bound to the slot opened by password). Re-armed below only if Hello is on.
-    app.state::<vault::hello::HelloState>()
-        .evict_for_password_unlock();
+    // bound to the slot opened by password). `after_password_unlock` evicts first
+    // and re-arms only when the opened slot has Hello on.
     let state = app.state::<VaultState>();
-    let Some((enabled, hours)) = state.with(|u| {
+    let settings = state.with(|u| {
         let s = &u.vault.data().settings;
         (s.enable_windows_hello, s.hello_session_max_hours)
-    }) else {
-        return;
+    });
+    let keys = match settings {
+        Some((true, _)) if hello_supported() => state.with(|u| u.vault.keys().export()),
+        _ => None,
     };
-    if !enabled || !hello_supported() {
-        return;
-    }
-    let Some(keys) = state.with(|u| u.vault.keys().export()) else {
-        return;
+    let hh = keys.as_ref().and_then(|_| file_header_hash(path).ok());
+    let arm = match (settings, &keys, hh) {
+        (Some((_, hours)), Some(k), Some(hh)) => Some((hh, k.as_slice(), hours)),
+        _ => None,
     };
-    let Ok(hh) = file_header_hash(path) else {
-        return;
-    };
-    let _ = app.state::<vault::hello::HelloState>().arm(
-        &os::win_hello::WinHelloSigner,
-        &vault::hello::SystemClock,
-        &vault_id,
-        hh,
-        &keys,
-        hours,
-    );
+    let _ = app
+        .state::<vault::hello::HelloState>()
+        .after_password_unlock(
+            &os::win_hello::WinHelloSigner,
+            &vault::hello::SystemClock,
+            &vault_id,
+            arm,
+        );
 }
 
 #[derive(Debug, Serialize)]
