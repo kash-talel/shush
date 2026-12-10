@@ -16,12 +16,13 @@
 param(
     [Parameter(Mandatory = $true)][int]$Number,
     [int]$TimeoutMinutes = 6,   # leaves room for fetch + snapshot inside the caller's 10-minute tool timeout
-    [string]$Model = 'gemini-4-hydrogen-high',
+    [string]$Model = '',   # default: project.json models.brief
     [switch]$Refresh   # ignore a cached brief
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Hydrogen.ps1')
+if (-not $Model) { $Model = [string]$Project.models.brief }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # gh and issue-brief speak UTF-8
 $utf8 = New-Object Text.UTF8Encoding($false)
 trap { Write-Output "HYDROGEN BRIEF #${Number}: unavailable: $($_.Exception.Message)"; exit 7 }
@@ -52,6 +53,7 @@ if (-not $Refresh -and (Test-Path -LiteralPath $cache)) {
 
 Remove-StaleHydrogenWork
 if (-not (Get-Command agy -ErrorAction SilentlyContinue)) { Out-Unavailable 'agy is not on PATH' }
+if ($limit = Get-AgyLimit) { Out-Unavailable $limit }
 
 $repo = (& git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
 $work = $null

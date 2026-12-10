@@ -25,7 +25,8 @@ function Read-ProjectConfig {
     $defaults = [ordered]@{
         compatNotes = 'data files written by an earlier version'
         ciSummary   = 'the checks in .github/workflows on a clean runner'
-        models      = [pscustomobject]@{ default = 'claude-sonnet-5.5'; high = 'claude-opus-5.5'; docs = 'gemini-4-hydrogen' }
+        models      = [pscustomobject]@{ default = 'claude-sonnet-5.5'; high = 'claude-opus-5.5'; docs = 'gemini-4-hydrogen'
+            review = 'gemini-4-hydrogen-high'; brief = 'gemini-4-hydrogen-high'; digest = 'gemini-4-hydrogen-high' }
         review      = [pscustomobject]@{}
         agy         = [pscustomobject]@{ blockedPrefixes = @('.claude/', '.agents/', '.github/') }
         hydrogen    = [pscustomobject]@{ secretPatterns = @() }

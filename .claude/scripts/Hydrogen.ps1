@@ -52,9 +52,38 @@ function New-HydrogenSnapshot([string]$Tag, [string]$Oid) {
     return $work
 }
 
+# agy usage limit (5-hour and weekly windows, #347). agy answers "AI credits balance is too low"
+# when a window is used up and does not say which one, so the first such answer is recorded in the
+# git common dir (shared by every worktree) and agy counts as unavailable for $AgyLimitHours.
+# Callers see it as an ordinary "unavailable" error that starts with "agy limit reached".
+$AgyLimitHours = 5
+function Get-AgyLimitFile {
+    $common = (& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()
+    return Join-Path (Join-Path $common "$($Project.id)-hydrogen") 'agy-limit.txt'
+}
+# $null when agy may be used, else the text "agy limit reached (retry after HH:mm)".
+function Get-AgyLimit {
+    try {
+        $f = Get-AgyLimitFile
+        if (-not (Test-Path -LiteralPath $f)) { return $null }
+        $until = [datetime]::Parse(([IO.File]::ReadAllText($f)).Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+        if ($until -le (Get-Date).ToUniversalTime()) { return $null }   # not deleted: another worktree may be writing a fresh one
+        return "agy limit reached (retry after $($until.ToLocalTime().ToString('HH:mm')))"
+    } catch { return $null }   # an unreadable marker must never block agy for good
+}
+function Set-AgyLimit {
+    try {
+        $f = Get-AgyLimitFile
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+        [IO.File]::WriteAllText($f, (Get-Date).ToUniversalTime().AddHours($AgyLimitHours).ToString('o'))
+    } catch { }
+}
+
 function Invoke-HydrogenAgent([string]$Work, [string]$Prompt, [string]$Model, [int]$TimeoutMinutes) {
     $agy = Get-Command agy -ErrorAction SilentlyContinue
     if (-not $agy) { return @{ Response = $null; Error = 'agy is not on PATH' } }
+    $limit = Get-AgyLimit
+    if ($limit) { return @{ Response = $null; Error = $limit } }
     $utf8 = New-Object Text.UTF8Encoding($false)
     $snapFull = (Get-Item -LiteralPath (Join-Path $Work 'repo')).FullName
     $out = Join-Path $Work 'out.json'; $err = Join-Path $Work 'err.txt'
@@ -77,6 +106,13 @@ function Invoke-HydrogenAgent([string]$Work, [string]$Prompt, [string]$Model, [i
         if ($j.denied_actions) { $denied = ' Denied: ' + ((@($j.denied_actions) | ForEach-Object { $_.action }) -join ',') + ' (confinement, #280).' }
     } catch { }
     if (-not $resp) {
+        $raw = ''
+        foreach ($f in $out, $err) { if (Test-Path -LiteralPath $f) { $raw += [IO.File]::ReadAllText($f) } }
+        # Not when actions were denied: their text (shaped by an issue, diff or log) is in out.json.
+        if (-not $denied -and $raw -match '(?i)credits? balance is too low') {
+            Set-AgyLimit; $limit = Get-AgyLimit
+            return @{ Response = $null; Error = $(if ($limit) { $limit } else { 'agy limit reached' }) }
+        }
         $tail = $denied + $(if (Test-Path $err) { ((Get-Content -LiteralPath $err -Tail 3) -join ' ') } else { '' })
         return @{ Response = $null; Error = "agy exit $($proc.ExitCode), no response. $tail" }
     }

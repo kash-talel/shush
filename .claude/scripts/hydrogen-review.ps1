@@ -19,7 +19,7 @@
 param(
     [Parameter(Mandatory = $true)][int]$Pr,
     [int]$TimeoutMinutes = 25,
-    [string]$Model = 'gemini-4-hydrogen-high',
+    [string]$Model = '',   # default: project.json models.review
     [switch]$Print,
     [switch]$NoComment   # testing: post nothing, ignore earlier results
 )
@@ -27,6 +27,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Policy.ps1')
 . (Join-Path $PSScriptRoot 'Hydrogen.ps1')
+if (-not $Model) { $Model = [string]$Project.models.review }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # gh and issue-brief speak UTF-8
 $Marker = 'hydrogen-review'
 $trusted = @('OWNER', 'MEMBER', 'COLLABORATOR')   # only their marker comments count (public repo)
@@ -64,6 +65,7 @@ if ($paths.Count -gt 0 -and @($paths | Where-Object { $_ -notmatch '\.md$' }).Co
     Out-Result 8 "HYDROGEN #${Pr}: skipped (Markdown only)" ''
 }
 if (-not (Get-Command agy -ErrorAction SilentlyContinue)) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: agy is not on PATH" '' }
+if ($limit = Get-AgyLimit) { Out-Result 7 "HYDROGEN #${Pr}: unavailable: $limit" '' }
 
 # --- snapshot of the PR head, outside every worktree ---
 $repo = (& git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
