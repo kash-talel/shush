@@ -53,6 +53,7 @@ if (-not $Refresh -and (Test-Path -LiteralPath $cache)) {
 
 Remove-StaleHydrogenWork
 if (-not (Get-Command agy -ErrorAction SilentlyContinue)) { Out-Unavailable 'agy is not on PATH' }
+if ($limit = Get-AgyLimit) { Out-Unavailable $limit }
 
 $repo = (& git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
 $work = $null

@@ -110,6 +110,7 @@ if ($NoHydrogen) { exit 0 }
 function Out-NoHydrogen([string]$why) { Write-Output ''; Write-Output "HYDROGEN: unavailable ($why). Work from the log lines above."; exit 0 }
 Remove-StaleHydrogenWork
 if (-not (Get-Command agy -ErrorAction SilentlyContinue)) { Out-NoHydrogen 'agy is not on PATH' }
+if ($limit = Get-AgyLimit) { Out-NoHydrogen $limit }
 $work = $null
 try {
     $ErrorActionPreference = 'Continue'   # git/gh write progress to stderr
