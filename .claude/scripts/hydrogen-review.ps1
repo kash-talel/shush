@@ -19,7 +19,7 @@
 param(
     [Parameter(Mandatory = $true)][int]$Pr,
     [int]$TimeoutMinutes = 25,
-    [string]$Model = 'gemini-4-hydrogen-high',
+    [string]$Model = '',   # default: project.json models.review
     [switch]$Print,
     [switch]$NoComment   # testing: post nothing, ignore earlier results
 )
@@ -27,6 +27,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Policy.ps1')
 . (Join-Path $PSScriptRoot 'Hydrogen.ps1')
+if (-not $Model) { $Model = [string]$Project.models.review }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # gh and issue-brief speak UTF-8
 $Marker = 'hydrogen-review'
 $trusted = @('OWNER', 'MEMBER', 'COLLABORATOR')   # only their marker comments count (public repo)

@@ -17,13 +17,14 @@ param(
     [Parameter(Mandatory = $true)][int]$Pr,
     [Parameter(Mandatory = $true)][string[]]$Run,
     [int]$TimeoutMinutes = 10,
-    [string]$Model = 'gemini-4-hydrogen-high',
+    [string]$Model = '',   # default: project.json models.digest
     [int]$MaxLines = 60,
     [switch]$NoHydrogen
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Hydrogen.ps1')
+if (-not $Model) { $Model = [string]$Project.models.digest }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # gh speaks UTF-8
 $utf8 = New-Object Text.UTF8Encoding($false)
 $runIds = @($Run | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ -match '^\d+$' } | Select-Object -Unique)   # -File passes "a,b" as one string

@@ -7,7 +7,10 @@
   "models": {
     "default": "claude-sonnet-5.5",
     "high": "claude-opus-5.5",
-    "docs": "gemini-4-hydrogen"
+    "docs": "gemini-4-hydrogen",
+    "review": "gemini-4-neon-high",
+    "brief": "gemini-4-hydrogen-high",
+    "digest": "gemini-4-hydrogen-high"
   },
   "review": {
     "labels": [
