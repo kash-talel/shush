@@ -109,6 +109,30 @@ impl VaultState {
     pub fn with_mut<R>(&self, f: impl FnOnce(&mut Unlocked) -> R) -> Option<R> {
         self.guard().unlocked.as_mut().map(f)
     }
+
+    /// Like [`with`](Self::with), also returning the session generation read
+    /// under the same lock, for [`with_mut_in`](Self::with_mut_in) (issue #348).
+    pub fn with_session<R>(&self, f: impl FnOnce(&Unlocked) -> R) -> Option<(u64, R)> {
+        let g = self.guard();
+        let gen = g.generation;
+        g.unlocked.as_ref().map(|u| (gen, f(u)))
+    }
+
+    /// Like [`with_mut`](Self::with_mut), but `Err(Superseded)` when `lock()` or
+    /// a new unlock ran since `generation` was read: a long operation that
+    /// released the lock must not commit into a later session (issue #348).
+    /// `Ok(None)` when locked.
+    pub fn with_mut_in<R>(
+        &self,
+        generation: u64,
+        f: impl FnOnce(&mut Unlocked) -> R,
+    ) -> Result<Option<R>, Superseded> {
+        let mut g = self.guard();
+        if g.generation != generation {
+            return Err(Superseded);
+        }
+        Ok(g.unlocked.as_mut().map(f))
+    }
 }
 
 #[cfg(test)]
@@ -199,5 +223,18 @@ mod tests {
         let new = s.begin_unlock();
         s.finish_unlock(new, unlocked()).unwrap();
         assert_eq!(s.finish_unlock(old, unlocked()), Err(Superseded));
+    }
+
+    #[test]
+    fn session_commit_is_refused_after_lock_and_reunlock() {
+        let s = VaultState::default();
+        let t = s.begin_unlock();
+        s.finish_unlock(t, unlocked()).unwrap();
+        let (gen, _) = s.with_session(|_| ()).unwrap();
+        assert_eq!(s.with_mut_in(gen, |_| 1), Ok(Some(1)));
+        s.lock();
+        let t = s.begin_unlock();
+        s.finish_unlock(t, unlocked()).unwrap();
+        assert_eq!(s.with_mut_in(gen, |_| 1), Err(Superseded));
     }
 }

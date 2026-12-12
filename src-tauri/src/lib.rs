@@ -1869,9 +1869,9 @@ async fn rekey_vault(
             recovery: choice,
         };
         let result = (|| {
-            let before = app
+            let (session, before) = app
                 .state::<VaultState>()
-                .with(|u| {
+                .with_session(|u| {
                     if u.read_only {
                         return Err(read_only_err());
                     }
@@ -1883,7 +1883,8 @@ async fn rekey_vault(
                     }
                     Ok(u.vault.rekey_header(have_current_keyfile)?)
                 })
-                .unwrap_or_else(|| Err(locked()))?;
+                .ok_or_else(locked)?;
+            let before = before?;
             if let Some(code) = current_code.as_ref().filter(|_| meta.current_via_recovery) {
                 // Unseal `K` from the envelope (one Argon2id run, outside the
                 // lock). A wrong password or code, a random envelope or a v3
@@ -1901,8 +1902,11 @@ async fn rekey_vault(
                 current_digest.as_ref(),
                 &target,
             )?;
+            // Commit only into the session that started the rekey: a lock and
+            // re-unlock meanwhile would send the new recovery code and the
+            // undeleted-copies warning to an unmounted card (issue #348).
             app.state::<VaultState>()
-                .with_mut(|u| {
+                .with_mut_in(session, |u| {
                     if u.read_only {
                         return Err(read_only_err());
                     }
@@ -1917,6 +1921,12 @@ async fn rekey_vault(
                         recovery_code: issued.as_ref().map(|c| c.display().to_string()),
                     })
                 })
+                .map_err(|_| {
+                    CmdError::new(
+                        "LOCKED_DURING_UNLOCK",
+                        "Vault was locked while changing credentials; nothing was changed.",
+                    )
+                })?
                 .unwrap_or_else(|| Err(locked()))
         })();
         match &result {
