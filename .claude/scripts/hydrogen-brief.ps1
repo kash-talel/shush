@@ -9,15 +9,20 @@
 # never posted on GitHub: issue-brief.ps1 shows maintainers' comments as trusted, and this text can
 # be shaped by an untrusted issue body.
 #
-# Usage:  powershell -NoProfile -File .claude/scripts/hydrogen-brief.ps1 -Number <issue> [-TimeoutMinutes 6] [-Refresh]
+# Usage:  powershell -NoProfile -File .claude/scripts/hydrogen-brief.ps1 -Number <issue> [-TimeoutMinutes 6] [-Refresh] [-Prefetch]
 # Exit:   0 brief printed   7 unavailable (one line saying why; carry on without it)
+# -Prefetch (the /issue dispatcher): fill the cache but print only one fixed line, "...: ready" or
+# "...: unavailable", never the brief or a reason that could carry model text. The dispatcher runs
+# with every tool on the owner's checkout, so text shaped by an issue body must not reach it; the
+# worker then gets the brief from the cache in seconds.
 # Run it in the foreground with a 10-minute tool timeout: it takes about 2-4 minutes when not cached.
 
 param(
     [Parameter(Mandatory = $true)][int]$Number,
     [int]$TimeoutMinutes = 6,   # leaves room for fetch + snapshot inside the caller's 10-minute tool timeout
     [string]$Model = '',   # default: project.json models.brief
-    [switch]$Refresh   # ignore a cached brief
+    [switch]$Refresh,   # ignore a cached brief
+    [switch]$Prefetch   # fill the cache, print only "ready" / "unavailable" (see above)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,8 +30,12 @@ $ErrorActionPreference = 'Stop'
 if (-not $Model) { $Model = [string]$Project.models.brief }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # gh and issue-brief speak UTF-8
 $utf8 = New-Object Text.UTF8Encoding($false)
-trap { Write-Output "HYDROGEN BRIEF #${Number}: unavailable: $($_.Exception.Message)"; exit 7 }
-function Out-Unavailable([string]$why) { Write-Output "HYDROGEN BRIEF #${Number}: unavailable: $why. Carry on without it."; exit 7 }
+function Out-Unavailable([string]$why) {
+    if ($Prefetch) { Write-Output "HYDROGEN BRIEF #${Number}: unavailable"; exit 7 }
+    Write-Output "HYDROGEN BRIEF #${Number}: unavailable: $why. Carry on without it."; exit 7
+}
+trap { Out-Unavailable $_.Exception.Message }
+function Out-Ready { Write-Output "HYDROGEN BRIEF #${Number}: ready"; exit 0 }
 $lead = 'Leads from another model family (Gemini), not verified. Check each pointer against the code before relying on it; it often misses compatibility and edge cases, so do your own check of those.'
 
 $issue = (& gh api "repos/{owner}/{repo}/issues/$Number") | ConvertFrom-Json
@@ -42,6 +51,7 @@ if (-not $Refresh -and (Test-Path -LiteralPath $cache)) {
     $fresh = (Get-Item -LiteralPath $cache).LastWriteTime -gt (Get-Date).AddDays(-3)
     if ($fresh -and $c -match "^<!-- hydrogen-brief issue=$Number updated=(\S+) head=(\w+) -->\r?\n" -and $Matches[1] -eq $updated) {
         $head = $Matches[2]
+        if ($Prefetch) { Out-Ready }
         $now = (& git -C $PSScriptRoot rev-parse --verify --quiet origin/main)
         $moved = if ($now -and ([string]$now).Trim() -ne $head) { ' Main has moved since this brief: line numbers may be off.' } else { '' }
         Write-Output "HYDROGEN BRIEF #$Number ($Model, main $($head.Substring(0,9)), cached).$moved $lead"
@@ -79,6 +89,7 @@ try {
 
     New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
     [IO.File]::WriteAllText($cache, "<!-- hydrogen-brief issue=$Number updated=$updated head=$oid -->`n$text`n", $utf8)
+    if ($Prefetch) { Out-Ready }
     Write-Output "HYDROGEN BRIEF #$Number ($Model, main $($oid.Substring(0,9))). $lead"
     Write-Output ''
     Write-Output $text

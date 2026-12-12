@@ -1,8 +1,8 @@
 {
     "kit":  "claude-setup",
-    "commit":  "67d26ff025b3803277ea5cf01be1b76170ab221e",
+    "commit":  "9d9cfb15b32da0d022fe8b1022757ebad84b4c94",
     "dirty":  false,
-    "synced":  "2026-11-29T16:52:36Z",
+    "synced":  "2026-12-12T22:52:09Z",
     "files":  [
                   {
                       "path":  ".claude/scripts/agy-gate.ps1",
@@ -14,7 +14,7 @@
                   },
                   {
                       "path":  ".claude/scripts/ci-digest.ps1",
-                      "sha256":  "90FE68BAE5316839736A1101C1599ACAFA313BA840237DE97D1A0C163762C06E"
+                      "sha256":  "D8EC32BFDE8F8D5B341B954B42A0FADCC58087FE6BB064AED25F78DDDE273311"
                   },
                   {
                       "path":  ".claude/scripts/Guard.ps1",
@@ -26,7 +26,7 @@
                   },
                   {
                       "path":  ".claude/scripts/hydrogen-brief.ps1",
-                      "sha256":  "0C02A1EE4C42294286B9BB512F93C35F9D48E240526F4C372876381214FDD4B1"
+                      "sha256":  "5F0D2B0CC5B50A313A8F8458A66CB39CC06D35FF5ABEF8110F11AEB4427BC576"
                   },
                   {
                       "path":  ".claude/scripts/hydrogen-review.md",
@@ -34,15 +34,15 @@
                   },
                   {
                       "path":  ".claude/scripts/hydrogen-review.ps1",
-                      "sha256":  "D907048EF7C201469E95107117FBFA5C037C95866855843073DD8AC388EB4547"
+                      "sha256":  "BC50A0A9C16D40FE6CD0913D3F5E6076C021FF1E44BB6BD0DD99F764B756CFB2"
                   },
                   {
                       "path":  ".claude/scripts/hydrogen-stats.ps1",
-                      "sha256":  "6B2B01851F78AD7AD1ACC29D8C2424B145789A8D433B721DA8597CBBAD8E46F3"
+                      "sha256":  "F084B1AE5EA35DE11A074B7A98183AA5FE40992BC16E7694B2392B3C90AF3D03"
                   },
                   {
                       "path":  ".claude/scripts/Hydrogen.ps1",
-                      "sha256":  "6C07B31506B8A996D720CFFF2F3B47B4D7C806859DE3F600A51ABFF4E5893576"
+                      "sha256":  "06666E4B69DA82788D62B5EF808A9D7DB8EEAA023A351F79159EC4B426746893"
                   },
                   {
                       "path":  ".claude/scripts/issue-brief.ps1",
@@ -58,11 +58,11 @@
                   },
                   {
                       "path":  ".claude/scripts/issue-worktree.ps1",
-                      "sha256":  "6CFD5F091EB812657EBBB7FA83041E5C17AFB42995AAA8B7683F4DD3B9A66233"
+                      "sha256":  "70F4E569957ADE97C3BFB863CCD2F38912E642D4E7C5D2E0F11EEB7B53CA24BF"
                   },
                   {
                       "path":  ".claude/scripts/merge-pr.ps1",
-                      "sha256":  "30809DD549FF31002C93933A748980AB64448705C84CFC2FF6F4A8CB2B57756E"
+                      "sha256":  "FDBABA8926F9DA95B28AD3C4475275D421BC5C4A1F88F269C9BC3C078B2A17F2"
                   },
                   {
                       "path":  ".claude/scripts/policy-selfcheck.ps1",
@@ -74,7 +74,7 @@
                   },
                   {
                       "path":  ".claude/scripts/Project.ps1",
-                      "sha256":  "A1D99D36333501D03B5B9F6771F3A2536BDFE491F4C915816FAD571F99049F7F"
+                      "sha256":  "232B8D1A831470388ED6CAE86A976ED758BDE43EA212DFFEA5EB78B62C5169C1"
                   },
                   {
                       "path":  ".claude/scripts/review-level.ps1",
@@ -86,11 +86,11 @@
                   },
                   {
                       "path":  ".claude/scripts/verify.ps1",
-                      "sha256":  "D0EABBFEEB92D5689D4452CCD714D8FAD7027D706DE1703D11EDE5D7FCD323EB"
+                      "sha256":  "B834E84FC095BB11053308B7895397315E9E6B0C48F17C6D116C81AE41655EDC"
                   },
                   {
                       "path":  ".claude/agents/issue-worker.md",
-                      "sha256":  "579E61B82BA4466F1FD58E00B79C6B257599A03B1566D086B29661CCBD058F39"
+                      "sha256":  "58C097913443B44F65969B212F8B184ECAB02BDF3534B66E76D8FE5837135DBC"
                   },
                   {
                       "path":  ".claude/agents/pr-reviewer.md",
@@ -98,7 +98,7 @@
                   },
                   {
                       "path":  ".claude/skills/issue/SKILL.md",
-                      "sha256":  "2645B6C533BA481998E0F1FB68E205E9CB2AC2B5DB5AD6D6FCCF52B2F6078737"
+                      "sha256":  "B280FC81D4A774ED2FAD23866F7B7047550C9148417147EFECFC5D15959C88D1"
                   },
                   {
                       "path":  ".claude/commands/routing.md",
