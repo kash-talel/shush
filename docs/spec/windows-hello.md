@@ -103,6 +103,7 @@ The session (challenge and blob) is wiped when any of these happen:
 | Suspend / hibernate (`PBT_APMSUSPEND`, `WTS_SESSION_LOGOFF`) | Bounds what `hiberfil.sys` and a stolen sleeping laptop carry. Session lock (`WTS_SESSION_LOCK`) and idle auto-lock keep it. |
 | "Lock & forget" (`Ctrl+Shift+L`, tray menu) | User-chosen full lock. |
 | Switching to another vault, removing or deleting this vault | `vault_id` binding. |
+| Any password or recovery unlock, including a duress unlock of the same file | The session is bound to the slot opened by password; a new one is armed only if that slot has Hello on. |
 | Password change, keyfile change, rekey, cipher change, format migration | Sub-keys change. |
 | Vault header changed on disk (`header_hash` mismatch) | The file is not the one the session was armed for. |
 | 3 failed or cancelled Hello prompts in a row | Limits prompt-fatigue attacks. |
@@ -133,7 +134,8 @@ The session (challenge and blob) is wiped when any of these happen:
   `software key` instead of `TPM` in that case (`KeyCredential` attestation: `RequestAttestationAsync`
   returns `NotSupported`).
 - **Duress vault (#8).** The session is bound to the slot that was opened by password. A duress
-  unlock arms a session for the decoy slot only.
+  unlock arms a session for the decoy slot only, and wipes a session armed by the real slot
+  (both slots share the file's path and header, so `vault_id` and `header_hash` cannot tell them apart).
 - **Deterministic-signature risk.** If a future Windows build randomized Hello signatures, every
   Hello unlock would fall back to the password (section 2). That fails safe.
 
