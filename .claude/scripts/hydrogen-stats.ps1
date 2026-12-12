@@ -6,7 +6,7 @@
 #   <!-- review-score v1 level=high|medium confirmed=.. cr=.. hy=.. own=.. cr_only=.. cr_only_mh=.. hy_only=..
 #        hy_leads=.. hy_rejected=.. hy_missed_high=.. -->              pr-reviewer comment (pr-reviewer.md Step 5)
 #   "Introduced by #<PR>" in an issue body                          a bug traced back to an earlier PR
-#   <!-- brief-score v1 result=used|partly|misleading|unavailable --> in a PR body  worker's rating
+#   <!-- brief-score v1 result=used|partly|misleading|unavailable|skipped --> in a PR body  worker's rating
 #        of its hydrogen-brief.ps1 pre-brief (display only, not part of the decision)
 #
 # Decision rule, fixed in advance (2026-11-26) so it cannot drift with the data:
@@ -131,7 +131,7 @@ $ErrorActionPreference = 'Stop'
 if ($null -eq $briefs) { Write-Output 'Pre-briefs rated by workers: unavailable (cannot list PRs)' }
 elseif ($briefs.Count -gt 0) {
     $bc = { param($r) @($briefs | Where-Object { $_ -eq $r }).Count }
-    Write-Output "Pre-briefs rated by workers: $($briefs.Count) (used $(& $bc 'used'), partly $(& $bc 'partly'), misleading $(& $bc 'misleading'), unavailable $(& $bc 'unavailable'))"
+    Write-Output "Pre-briefs rated by workers: $($briefs.Count) (used $(& $bc 'used'), partly $(& $bc 'partly'), misleading $(& $bc 'misleading'), unavailable $(& $bc 'unavailable'), skipped $(& $bc 'skipped'))"
 }
 else { Write-Output 'Pre-briefs rated by workers: none yet' }
 if ($verdict -eq 'DROP') { Write-Output 'DECISION: DROP: eligible (not high-risk) reviews may run /code-review medium; review-level.ps1 applies it, with 1-in-4 spot checks at high.' }
