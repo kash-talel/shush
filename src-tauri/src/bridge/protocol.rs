@@ -24,11 +24,13 @@
 //!
 //! `fill` is throttled per pairing (issue #159): more than [`FILL_BURST`] distinct
 //! logins within [`FILL_WINDOW`] answer `PAUSED` until the user confirms in shush.
+//! A paused pairing's `autotype_take` also answers `PAUSED` (issue #360).
 //!
 //! `hello` also reports `autotype_pending` (no secrets). The extension polls
 //! it, and on `true` answers with its active tab's origin via `autotype_take`.
 //! The origin is checked against the item the user picked in Quick search, as
-//! for `fill`; the request is consumed by the first answer, match or not.
+//! for `fill`; the request is consumed by the first answer, match or not,
+//! except a paused pairing's, which leaves it for another browser.
 //!
 //! `fill` only ever returns the item's current password. Archived passwords
 //! are never sent to a browser: no automatic "try the old password" fallback.
