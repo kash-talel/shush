@@ -3198,8 +3198,8 @@ fn bridge_reject_save(app: tauri::AppHandle, origin: String, username: String) {
 /// Quick search `Ctrl+Shift+Enter` (issue #155): asks the paired extension to
 /// fill `id` into its active tab. Never types anything itself (no `SendInput`);
 /// the extension reports the tab's origin and shush decides. Resolves to
-/// `filled`, or why nothing was typed: `not_paired`, `mismatch`, `refused`,
-/// `locked` or `no_extension`.
+/// `filled`, or why nothing was typed: `not_paired`, `paused`, `mismatch`,
+/// `refused`, `locked` or `no_extension`.
 #[tauri::command]
 async fn bridge_autotype(app: tauri::AppHandle, id: String) -> Result<&'static str, CmdError> {
     use bridge::protocol::AutotypeOutcome;
@@ -3223,6 +3223,11 @@ async fn bridge_autotype(app: tauri::AppHandle, id: String) -> Result<&'static s
             let mut b = bridge.bridge();
             if !b.has_pairings() {
                 return Ok("not_paired");
+            }
+            // No paused pairing may take it (#360): say why now instead of
+            // timing out as `no_extension`.
+            if b.all_paused() {
+                return Ok("paused");
             }
             b.request_autotype(&id, std::time::Instant::now())
         };

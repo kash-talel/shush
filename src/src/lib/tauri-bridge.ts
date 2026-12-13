@@ -626,6 +626,7 @@ export const bridgeRejectSave = (origin: string, username: string) =>
 export type AutotypeResult =
   | "filled"
   | "not_paired"
+  | "paused"
   | "mismatch"
   | "refused"
   | "locked"

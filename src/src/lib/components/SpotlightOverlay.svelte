@@ -111,6 +111,7 @@
 
   const AUTOTYPE_WHY: Record<Exclude<AutotypeResult, "filled">, string> = {
     not_paired: "No browser is paired. Pair one in Settings, Browser.",
+    paused: "Nothing typed: shush paused this browser after many fills. Allow it again in Settings, Paired browsers.",
     mismatch: "Nothing typed: the browser tab is not this login's site.",
     refused: "Nothing typed: the browser tab is not a web page, or the login is gone.",
     locked: "Nothing typed: shush locked before the browser answered.",

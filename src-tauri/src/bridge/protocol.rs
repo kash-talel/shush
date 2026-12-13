@@ -24,11 +24,13 @@
 //!
 //! `fill` is throttled per pairing (issue #159): more than [`FILL_BURST`] distinct
 //! logins within [`FILL_WINDOW`] answer `PAUSED` until the user confirms in shush.
+//! A paused pairing's `autotype_take` also answers `PAUSED` (issue #360).
 //!
 //! `hello` also reports `autotype_pending` (no secrets). The extension polls
 //! it, and on `true` answers with its active tab's origin via `autotype_take`.
 //! The origin is checked against the item the user picked in Quick search, as
-//! for `fill`; the request is consumed by the first answer, match or not.
+//! for `fill`; the request is consumed by the first answer, match or not,
+//! except a paused pairing's, which leaves it for another browser.
 //!
 //! `fill` only ever returns the item's current password. Archived passwords
 //! are never sent to a browser: no automatic "try the old password" fallback.
@@ -414,6 +416,12 @@ impl Bridge {
         !self.pairings.is_empty()
     }
 
+    /// Whether every pairing is paused by the bulk-fill throttle (none can
+    /// answer an auto-type request). `false` with no pairings.
+    pub fn all_paused(&self) -> bool {
+        !self.pairings.is_empty() && self.pairings.iter().all(|p| p.is_paused())
+    }
+
     /// Asks the paired extension to fill `item_id` into its active tab. The
     /// caller (Quick search) has checked that the vault is unlocked. Replaces
     /// an earlier request. Returns the ticket that reads and clears it.
@@ -593,6 +601,11 @@ impl Bridge {
             }
             Request::AutotypeTake { tab_origin } => {
                 let data = vault.ok_or("LOCKED")?;
+                // A paused pairing (bulk-fill throttle) takes nothing, and must
+                // not consume the request: another browser may still answer it.
+                if paired.is_some_and(|i| self.pairings[i].is_paused()) {
+                    return Err("PAUSED");
+                }
                 if !self.autotype_waiting(now) {
                     return Err("NO_AUTOTYPE");
                 }
@@ -992,6 +1005,59 @@ mod tests {
         b.resume(&e.pair_id);
         assert!(!b.pairing_infos()[0].2);
         assert_eq!(fill(&mut b, &mut e, "i0", &v)["ok"], true);
+    }
+
+    #[test]
+    fn a_paused_pairing_cannot_take_an_autotype_request() {
+        let v = many_logins(FILL_BURST + 1);
+        let mut b = Bridge::default();
+        let mut e1 = paired(&mut b);
+        let mut e2 = paired(&mut b);
+        for i in 0..=FILL_BURST {
+            let _ = fill(&mut b, &mut e1, &format!("i{i}"), &v);
+        }
+        assert!(b.pairing_infos()[0].2);
+        // One browser can still answer, so `bridge_autotype` asks.
+        assert!(!b.all_paused());
+        let t0 = Instant::now();
+        let tk = b.request_autotype("i0", t0);
+        let used = b.pairing_infos()[0].1.clone();
+        let take = |b: &mut Bridge, e: &mut Ext| {
+            signed(
+                b,
+                e,
+                json!({"type":"autotype_take","tab_origin":"https://site.test"}),
+                Some(&v),
+            )
+        };
+        let r = take(&mut b, &mut e1);
+        assert_eq!(r["error"], "PAUSED");
+        assert!(!r.to_string().contains("\"pw\""));
+        assert_eq!(b.autotype_outcome(tk, t0), Some(AutotypeOutcome::Waiting));
+        assert_eq!(
+            b.pairing_infos()[0].1,
+            used,
+            "paused pairing not marked used"
+        );
+        // The unpaused browser can still answer it.
+        let r = take(&mut b, &mut e2);
+        assert_eq!(r["result"]["password"], "pw");
+        assert_eq!(b.autotype_outcome(tk, t0), Some(AutotypeOutcome::Filled));
+    }
+
+    #[test]
+    fn all_paused_only_when_every_pairing_is_paused() {
+        let v = many_logins(FILL_BURST + 1);
+        let mut b = Bridge::default();
+        assert!(!b.all_paused(), "no pairings is not all paused");
+        let mut e = paired(&mut b);
+        assert!(!b.all_paused());
+        for i in 0..=FILL_BURST {
+            let _ = fill(&mut b, &mut e, &format!("i{i}"), &v);
+        }
+        assert!(b.all_paused());
+        b.resume(&e.pair_id);
+        assert!(!b.all_paused());
     }
 
     #[test]
