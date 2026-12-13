@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.1](https://github.com/kash-talel/shush/compare/v0.3.0...v0.3.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **#247:** Windows Hello follow-ups ([#344](https://github.com/kash-talel/shush/issues/344)) ([72c08d7](https://github.com/kash-talel/shush/commit/72c08d7afc84d350df9be7d8a3a216ac52f04562))
+* **#347:** model per role and agy usage-limit detection ([#369](https://github.com/kash-talel/shush/issues/369)) ([03fa6f7](https://github.com/kash-talel/shush/commit/03fa6f7ed8ec0b051d801c55531b6a181ce39cec))
+* **#348:** refuse a rekey commit after the vault was locked and unlocked mid-rekey ([#375](https://github.com/kash-talel/shush/issues/375)) ([996e9d2](https://github.com/kash-talel/shush/commit/996e9d2c38cd4f75b913f597e61610065f6617a7))
+* **#355:** show staged update warnings whatever the check mode ([#376](https://github.com/kash-talel/shush/issues/376)) ([cd10799](https://github.com/kash-talel/shush/commit/cd107993afcdf6d09a25712d55a427c99b63af1c))
+* **#358:** evict Hello session on every password unlock ([#372](https://github.com/kash-talel/shush/issues/372)) ([a07fbdc](https://github.com/kash-talel/shush/commit/a07fbdcdf502a0746d8b03aa6c47fc68182a95e5))
+* **#360:** refuse autotype_take for a paused pairing ([#378](https://github.com/kash-talel/shush/issues/378)) ([66ea572](https://github.com/kash-talel/shush/commit/66ea5728bbfc8115248bf1f7ba2102c148a58dd4))
+* **ci:** retry the Pages deploy once when the artifact lookup lags ([#371](https://github.com/kash-talel/shush/issues/371)) ([9824a3f](https://github.com/kash-talel/shush/commit/9824a3ff0f203d7cb89214c0602dae698601ada3))
+* **pipeline:** /issue dispatcher hands the pre-brief to the worker ([#374](https://github.com/kash-talel/shush/issues/374)) ([ee6b570](https://github.com/kash-talel/shush/commit/ee6b570db2665c1beabec526369a565086fff79e))
+* silence release-build dead_code and unused_mut warnings ([#342](https://github.com/kash-talel/shush/issues/342)) ([e8f8611](https://github.com/kash-talel/shush/commit/e8f861161ad70f101b77b83bec69699bc45adde6))
+
 ## [0.3.0](https://github.com/kash-talel/shush/compare/v0.2.0...v0.3.0) (2026-12-06)
 
 
