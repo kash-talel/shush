@@ -3396,6 +3396,9 @@ struct UpdateInfo {
     installed: &'static str,
     /// Version of a verified installer ready for "Install and restart" (#197).
     staged: Option<String>,
+    /// Security / format-change / support warnings of the staged release itself, so they show
+    /// whatever the check mode and whatever a later check found (#355).
+    staged_notes: Option<update::client::ReleaseNotes>,
     /// True while a download runs.
     downloading: bool,
     /// How this copy was installed (#198).
@@ -3407,6 +3410,7 @@ struct UpdateInfo {
 fn update_info(app: &tauri::AppHandle) -> UpdateInfo {
     let st = app.state::<update::client::UpdateState>();
     let (status, checked_at) = st.snapshot();
+    let (staged, staged_notes) = st.staged_with_notes(env!("CARGO_PKG_VERSION")).unzip();
     UpdateInfo {
         mode: st.mode(),
         // Also true in a build without network support: no check can run there either.
@@ -3414,7 +3418,8 @@ fn update_info(app: &tauri::AppHandle) -> UpdateInfo {
         status,
         checked_at,
         installed: env!("CARGO_PKG_VERSION"),
-        staged: st.staged_version(),
+        staged,
+        staged_notes,
         downloading: st.is_downloading(),
         install_kind: st.kind(),
         can_self_update: st.kind().can_self_update(),

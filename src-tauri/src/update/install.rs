@@ -147,6 +147,11 @@ impl Staged {
         &self.version
     }
 
+    /// The signed release manifest this installer was verified against.
+    pub fn release(&self) -> &ReleaseManifest {
+        &self.release
+    }
+
     /// Path of the staged installer.
     pub fn path(&self) -> &Path {
         &self.path

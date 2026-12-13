@@ -250,26 +250,45 @@ fn pick_higher(beta: Verdict, stable: Verdict) -> Verdict {
     stable
 }
 
+/// What a release says about itself that the user must see before installing it (#355).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ReleaseNotes {
+    /// Marked as a security update.
+    pub security: bool,
+    /// The installed version is below the release's `min_supported`.
+    pub below_min_supported: bool,
+    /// The release writes a newer vault format than this build (issue #199).
+    pub changes_vault_format: bool,
+}
+
+/// The warnings a release carries, judged against the `installed` version and this build's format.
+pub fn release_notes(release: &super::ReleaseManifest, installed: &str) -> ReleaseNotes {
+    let below_min_supported = release
+        .min_supported
+        .as_deref()
+        .and_then(|m| semver::Version::parse(m).ok())
+        .zip(semver::Version::parse(installed).ok())
+        .is_some_and(|(min, inst)| inst.cmp_precedence(&min).is_lt());
+    let changes_vault_format = release
+        .vault_format
+        .is_some_and(|f| f > u32::from(crate::vault::container::FORMAT_VERSION));
+    ReleaseNotes {
+        security: release.security,
+        below_min_supported,
+        changes_vault_format,
+    }
+}
+
 /// The status a verifier verdict is shown as.
 pub fn to_status(r: Result<super::VerifiedRelease, UpdateError>, installed: &str) -> UpdateStatus {
     match r {
         Ok(v) if v.update_available => {
-            let below_min_supported = v
-                .release
-                .min_supported
-                .as_deref()
-                .and_then(|m| semver::Version::parse(m).ok())
-                .zip(semver::Version::parse(installed).ok())
-                .is_some_and(|(min, inst)| inst.cmp_precedence(&min).is_lt());
-            let changes_vault_format = v
-                .release
-                .vault_format
-                .is_some_and(|f| f > u32::from(crate::vault::container::FORMAT_VERSION));
+            let notes = release_notes(&v.release, installed);
             UpdateStatus::Available {
                 version: v.release.version,
-                security: v.release.security,
-                below_min_supported,
-                changes_vault_format,
+                security: notes.security,
+                below_min_supported: notes.below_min_supported,
+                changes_vault_format: notes.changes_vault_format,
             }
         }
         Ok(v) => UpdateStatus::UpToDate {
@@ -442,6 +461,22 @@ impl UpdateState {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|s| s.version().to_owned())
+    }
+
+    /// Version and warnings of the staged release itself, independent of later checks (#355).
+    /// Both come from one lock, so a concurrent download, file stage or install cannot pair one
+    /// release's version with another's warnings (or with none).
+    pub fn staged_with_notes(&self, installed: &str) -> Option<(String, ReleaseNotes)> {
+        self.staged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| {
+                (
+                    s.version().to_owned(),
+                    release_notes(s.release(), installed),
+                )
+            })
     }
 
     /// True while a download runs.
