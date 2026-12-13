@@ -471,7 +471,12 @@ impl UpdateState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .map(|s| (s.version().to_owned(), release_notes(s.release(), installed)))
+            .map(|s| {
+                (
+                    s.version().to_owned(),
+                    release_notes(s.release(), installed),
+                )
+            })
     }
 
     /// True while a download runs.
