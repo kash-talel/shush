@@ -216,6 +216,23 @@ fn a_bundle_reports_its_release_notes_like_an_online_check() {
     // The staged release carries its own warnings, whatever a later check records (#355).
     let notes = crate::update::client::release_notes(staged.release(), "0.2.0");
     assert!(notes.security && notes.changes_vault_format && !notes.below_min_supported);
+    // ... and keeps them after a later check fails or goes stale (#355 comment).
+    let st = crate::update::client::UpdateState::default();
+    *st.staged.lock().unwrap() = Some(staged);
+    for later in [
+        UpdateStatus::Stale,
+        UpdateStatus::Failed {
+            code: "UPDATE_FETCH_FAILED",
+            message: "offline".into(),
+        },
+    ] {
+        st.record_check(later, NOW + 60);
+        assert_eq!(
+            st.staged_with_notes("0.2.0"),
+            Some(("0.3.0".to_owned(), notes))
+        );
+    }
+    let staged = st.staged.lock().unwrap().take().unwrap();
     staged.discard();
 }
 

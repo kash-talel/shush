@@ -463,13 +463,15 @@ impl UpdateState {
             .map(|s| s.version().to_owned())
     }
 
-    /// Warnings of the staged release itself, independent of later checks (#355).
-    pub fn staged_notes(&self, installed: &str) -> Option<ReleaseNotes> {
+    /// Version and warnings of the staged release itself, independent of later checks (#355).
+    /// Both come from one lock, so a concurrent download, file stage or install cannot pair one
+    /// release's version with another's warnings (or with none).
+    pub fn staged_with_notes(&self, installed: &str) -> Option<(String, ReleaseNotes)> {
         self.staged
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .map(|s| release_notes(s.release(), installed))
+            .map(|s| (s.version().to_owned(), release_notes(s.release(), installed)))
     }
 
     /// True while a download runs.

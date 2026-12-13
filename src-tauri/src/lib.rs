@@ -3410,6 +3410,9 @@ struct UpdateInfo {
 fn update_info(app: &tauri::AppHandle) -> UpdateInfo {
     let st = app.state::<update::client::UpdateState>();
     let (status, checked_at) = st.snapshot();
+    let (staged, staged_notes) = st
+        .staged_with_notes(env!("CARGO_PKG_VERSION"))
+        .unzip();
     UpdateInfo {
         mode: st.mode(),
         // Also true in a build without network support: no check can run there either.
@@ -3417,8 +3420,8 @@ fn update_info(app: &tauri::AppHandle) -> UpdateInfo {
         status,
         checked_at,
         installed: env!("CARGO_PKG_VERSION"),
-        staged: st.staged_version(),
-        staged_notes: st.staged_notes(env!("CARGO_PKG_VERSION")),
+        staged,
+        staged_notes,
         downloading: st.is_downloading(),
         install_kind: st.kind(),
         can_self_update: st.kind().can_self_update(),
