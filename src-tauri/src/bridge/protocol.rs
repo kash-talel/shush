@@ -416,6 +416,12 @@ impl Bridge {
         !self.pairings.is_empty()
     }
 
+    /// Whether every pairing is paused by the bulk-fill throttle (none can
+    /// answer an auto-type request). `false` with no pairings.
+    pub fn all_paused(&self) -> bool {
+        !self.pairings.is_empty() && self.pairings.iter().all(|p| p.is_paused())
+    }
+
     /// Asks the paired extension to fill `item_id` into its active tab. The
     /// caller (Quick search) has checked that the vault is unlocked. Replaces
     /// an earlier request. Returns the ticket that reads and clears it.
@@ -1011,6 +1017,8 @@ mod tests {
             let _ = fill(&mut b, &mut e1, &format!("i{i}"), &v);
         }
         assert!(b.pairing_infos()[0].2);
+        // One browser can still answer, so `bridge_autotype` asks.
+        assert!(!b.all_paused());
         let t0 = Instant::now();
         let tk = b.request_autotype("i0", t0);
         let used = b.pairing_infos()[0].1.clone();
@@ -1035,6 +1043,21 @@ mod tests {
         let r = take(&mut b, &mut e2);
         assert_eq!(r["result"]["password"], "pw");
         assert_eq!(b.autotype_outcome(tk, t0), Some(AutotypeOutcome::Filled));
+    }
+
+    #[test]
+    fn all_paused_only_when_every_pairing_is_paused() {
+        let v = many_logins(FILL_BURST + 1);
+        let mut b = Bridge::default();
+        assert!(!b.all_paused(), "no pairings is not all paused");
+        let mut e = paired(&mut b);
+        assert!(!b.all_paused());
+        for i in 0..=FILL_BURST {
+            let _ = fill(&mut b, &mut e, &format!("i{i}"), &v);
+        }
+        assert!(b.all_paused());
+        b.resume(&e.pair_id);
+        assert!(!b.all_paused());
     }
 
     #[test]

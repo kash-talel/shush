@@ -262,8 +262,11 @@ async function autotypeOnce() {
     const secrets = await call("autotype_take", { tab_origin: origin });
     // `origin` lets the content script refuse if the tab navigated meanwhile.
     await chrome.tabs.sendMessage(tab.id, { cmd: "shush-fill", secrets, origin }, { frameId: 0 });
-  } catch {
+  } catch (e) {
     // shush records why nothing was typed (mismatch, locked, ...) and shows it.
+    // A paused pairing leaves the request for another browser (#360): back off
+    // past AUTOTYPE_TTL so it does not retry (each signed call saves the vault).
+    if (e?.code === "PAUSED") return POLL_IDLE_MS;
   }
   return POLL_MS;
 }
