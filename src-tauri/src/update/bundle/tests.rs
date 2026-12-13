@@ -213,6 +213,9 @@ fn a_bundle_reports_its_release_notes_like_an_online_check() {
             changes_vault_format: true,
         }
     );
+    // The staged release carries its own warnings, whatever a later check records (#355).
+    let notes = crate::update::client::release_notes(staged.release(), "0.2.0");
+    assert!(notes.security && notes.changes_vault_format && !notes.below_min_supported);
     staged.discard();
 }
 

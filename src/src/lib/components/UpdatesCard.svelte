@@ -196,16 +196,8 @@
         <p class={s.security ? "font-bold text-caution" : "text-zinc-200"}>
           {s.security ? "Security update available" : "Update available"}: {s.version} (you have {info.installed}).
         </p>
-        {#if s.below_min_supported}
-          <p class="text-caution">Your version is no longer supported. Please update.</p>
-        {/if}
-        {#if s.changes_vault_format}
-          <p class="text-caution">
-            This update changes how your vault is stored. The first time you change anything after
-            updating, shush keeps a copy of your current vault file next to it
-            and will not change the vault if that copy cannot be saved. An older shush cannot open
-            the updated vault, so keep a backup before you update.
-          </p>
+        {#if info.staged !== s.version}
+          {@render warnings(s)}
         {/if}
         {#if !info.can_self_update}
           <p class="text-zinc-400">
@@ -234,6 +226,21 @@
     </div>
   {/if}
 
+  <!-- The warnings of a release, shown for an offered one and for the staged one (#355). -->
+  {#snippet warnings(w: { below_min_supported: boolean; changes_vault_format: boolean })}
+    {#if w.below_min_supported}
+      <p class="text-caution">Your version is no longer supported. Please update.</p>
+    {/if}
+    {#if w.changes_vault_format}
+      <p class="text-caution">
+        This update changes how your vault is stored. The first time you change anything after
+        updating, shush keeps a copy of your current vault file next to it
+        and will not change the vault if that copy cannot be saved. An older shush cannot open
+        the updated vault, so keep a backup before you update.
+      </p>
+    {/if}
+  {/snippet}
+
   {#if info?.can_self_update}
     <p class="text-xs leading-5 text-zinc-400">
       No network? "Install update from file..." checks an update file you got elsewhere against the
@@ -246,6 +253,10 @@
   {:else if info?.staged && confirming === info.staged}
     <div class="flex flex-col gap-2 rounded border border-caution/40 p-3" role="alertdialog" aria-label="Confirm update">
       <p class="text-xs text-zinc-200">Update to {info.staged}? Your vault will lock first.</p>
+      {#if info.staged_notes}
+        {#if info.staged_notes.security}<p class="font-bold text-caution">This is a security update.</p>{/if}
+        {@render warnings(info.staged_notes)}
+      {/if}
       <div class="flex gap-2">
         <button
           type="button"
@@ -268,6 +279,12 @@
     </div>
   {:else if info?.staged}
     <p class="text-xs text-zinc-300" role="status">Version {info.staged} is downloaded and verified.</p>
+    {#if info.staged_notes}
+      <div class="text-xs leading-5" role="status">
+        {#if info.staged_notes.security}<p class="font-bold text-caution">This is a security update.</p>{/if}
+        {@render warnings(info.staged_notes)}
+      </div>
+    {/if}
   {/if}
 
   <div class="flex flex-wrap gap-2">

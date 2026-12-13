@@ -729,6 +729,8 @@ export interface UpdateInfo {
   installed: string;
   /** Version of a downloaded and verified installer, ready to install. */
   staged: string | null;
+  /** Warnings of the staged release itself (null when nothing is staged). */
+  staged_notes: { security: boolean; below_min_supported: boolean; changes_vault_format: boolean } | null;
   /** True while a download runs. */
   downloading: boolean;
   install_kind: InstallKind;
