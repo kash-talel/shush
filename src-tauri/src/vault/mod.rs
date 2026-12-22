@@ -1003,14 +1003,40 @@ pub fn read_vault_file(path: &Path) -> Result<Vec<u8>, VaultError> {
 /// The structural checks [`OpenVault::unlock`] makes before the KDF runs:
 /// header, kind and layout. Cheap, and needs no credentials (issue #170).
 pub fn check_structure(bytes: &[u8]) -> Result<(), VaultError> {
-    let header = Header::parse(bytes)?;
+    check_structure_prefix(bytes, bytes.len())
+}
+
+/// [`check_structure`] for the file at `path`, reading only its header and
+/// its length: a status check must not pull a whole vault (and, on a cloud
+/// folder, hydrate it) just to see whether it is intact (issue #362).
+pub fn check_structure_file(path: &Path) -> Result<(), VaultError> {
+    use std::io::Read;
+    let len = std::fs::metadata(path)?.len();
+    if len > slots::MAX_FILE_LEN {
+        return Err(VaultError::TooLarge);
+    }
+    let want = len.min(STRUCTURE_PREFIX_LEN as u64) as usize;
+    let mut prefix = vec![0u8; want];
+    std::fs::File::open(path)?.read_exact(&mut prefix)?;
+    check_structure_prefix(&prefix, len as usize)
+}
+
+/// More than the longest fixed header (`FIXED_LEN_V4`, `HEADER_LEN`).
+const STRUCTURE_PREFIX_LEN: usize = 512;
+const _: () = assert!(
+    STRUCTURE_PREFIX_LEN >= container::HEADER_LEN
+        && STRUCTURE_PREFIX_LEN >= container::FIXED_LEN_V4
+);
+
+fn check_structure_prefix(prefix: &[u8], total_len: usize) -> Result<(), VaultError> {
+    let header = Header::parse(prefix)?;
     if header.kind != FileKind::Vault {
         return Err(VaultError::WrongKind(header.kind));
     }
-    if container::is_slot_version(container::read_version(bytes)) {
-        slots::parse(bytes)?;
+    if container::is_slot_version(container::read_version(prefix)) {
+        slots::check_layout(prefix, total_len)?;
     } else {
-        container::parse(bytes)?;
+        container::check_layout(prefix, total_len)?;
     }
     Ok(())
 }

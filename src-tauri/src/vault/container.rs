@@ -118,7 +118,7 @@ const _: () = assert!(V1_OFF_PAYLOAD_LEN + 4 == V1_HEADER_LEN);
 
 /// Where the version-dependent payload fields live.
 #[derive(Debug, Clone, Copy)]
-struct Layout {
+pub(crate) struct Layout {
     save_id: Option<usize>,
     payload_nonce: usize,
     payload_len: usize,
@@ -358,6 +358,23 @@ pub struct Sealed<'a> {
 /// structural rule before any cryptography runs. Format v3 vaults are parsed
 /// by [`super::slots::parse`].
 pub fn parse(bytes: &[u8]) -> Result<Sealed<'_>, VaultError> {
+    let (header, version, layout) = check_layout(bytes, bytes.len())?;
+    Ok(Sealed {
+        header,
+        version,
+        layout,
+        bytes,
+    })
+}
+
+/// The structural rules of [`parse`], from the file's first bytes (at least
+/// `HEADER_LEN` of them, or all of a shorter file) and its total length, so a
+/// status check need not read the whole file (issue #362).
+pub(crate) fn check_layout(
+    prefix: &[u8],
+    total_len: usize,
+) -> Result<(Header, u16, Layout), VaultError> {
+    let bytes = prefix;
     let header = Header::parse(bytes)?;
     let version = read_version(bytes);
     if version > FORMAT_VERSION_V2 {
@@ -380,17 +397,12 @@ pub fn parse(bytes: &[u8]) -> Result<Sealed<'_>, VaultError> {
     if (payload_len as usize) < TAG_LEN {
         return Err(VaultError::Malformed("payload shorter than tag"));
     }
-    match (bytes.len() - layout.header_len).cmp(&(payload_len as usize)) {
+    match (total_len - layout.header_len).cmp(&(payload_len as usize)) {
         std::cmp::Ordering::Less => return Err(VaultError::Truncated),
         std::cmp::Ordering::Greater => return Err(VaultError::Malformed("trailing bytes")),
         std::cmp::Ordering::Equal => {}
     }
-    Ok(Sealed {
-        header,
-        version,
-        layout,
-        bytes,
-    })
+    Ok((header, version, layout))
 }
 
 impl Sealed<'_> {
@@ -701,6 +713,31 @@ mod tests {
             assert_eq!(s2.version, FORMAT_VERSION_V2);
             s2.verify_canary(&k).unwrap();
             assert_eq!(&*s2.open_payload(&k).unwrap(), b"legacy payload");
+        }
+    }
+
+    /// The header-only check (`check_layout` on a 512-byte prefix plus the
+    /// length, issue #362) agrees with `parse` on legacy v1 and v2 files
+    /// longer than the prefix, at every cut and with a trailing byte.
+    #[test]
+    fn layout_from_prefix_agrees_with_parse_for_v1_and_v2() {
+        let k = keys(11);
+        let h = header(CipherSuite::Aes256Gcm);
+        let plain = vec![7u8; 1000];
+        for file in [seal_v1(&h, &k, &plain), seal(&h, &k, &plain).unwrap()] {
+            let mut long = file.clone();
+            long.push(0);
+            let mut cuts: Vec<usize> = (0..300).collect();
+            cuts.extend([511, 512, 513, file.len() - 1, file.len()]);
+            for img in cuts.iter().map(|&c| &file[..c]).chain([long.as_slice()]) {
+                let prefix = &img[..img.len().min(512)];
+                assert_eq!(
+                    check_layout(prefix, img.len()).err(),
+                    parse(img).err(),
+                    "length {}",
+                    img.len()
+                );
+            }
         }
     }
 

@@ -174,14 +174,29 @@ pub struct SlotFile<'a> {
 
 /// Parses a v3 or v4 file image. Needs no key.
 pub fn parse(bytes: &[u8]) -> Result<SlotFile<'_>, VaultError> {
-    let header = Header::parse(bytes)?;
-    let version = read_version(bytes);
+    let (header, slot_len, fixed_len) = check_layout(bytes, bytes.len())?;
+    Ok(SlotFile {
+        header,
+        slot_len,
+        fixed_len,
+        bytes,
+    })
+}
+
+/// The structural rules of [`parse`], from the file's first bytes (the whole
+/// fixed header) and its total length (issue #362).
+pub(crate) fn check_layout(
+    prefix: &[u8],
+    total_len: usize,
+) -> Result<(Header, usize, usize), VaultError> {
+    let header = Header::parse(prefix)?;
+    let version = read_version(prefix);
     if !(FORMAT_VERSION_V3..=FORMAT_VERSION).contains(&version) {
         return Err(VaultError::UnsupportedVersion(version));
     }
     let fixed_len = fixed_len_for(version);
     // `Header::parse` has checked the header (envelope included) is there.
-    let body = bytes.len() - fixed_len;
+    let body = total_len - fixed_len;
     let slot_len = body / SLOT_COUNT;
     if body % SLOT_COUNT != 0 {
         return Err(VaultError::Malformed("slots differ in size"));
@@ -192,12 +207,7 @@ pub fn parse(bytes: &[u8]) -> Result<SlotFile<'_>, VaultError> {
     if slot_len > MAX_SLOT_LEN {
         return Err(VaultError::TooLarge);
     }
-    Ok(SlotFile {
-        header,
-        slot_len,
-        fixed_len,
-        bytes,
-    })
+    Ok((header, slot_len, fixed_len))
 }
 
 impl SlotFile<'_> {

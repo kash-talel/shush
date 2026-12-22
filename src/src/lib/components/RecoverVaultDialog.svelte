@@ -7,10 +7,24 @@
   import KeyfileAttach from "./KeyfileAttach.svelte";
   import { recoverVaultFromBackup, splitPath, toCmdError, type CmdError, type KeyfileInfo, type VaultCard } from "../tauri-bridge";
 
-  // Offered only when the vault file is damaged but its backup (.bak) reads.
+  // Offered when the vault file is damaged but its backup (.bak) reads, or when an
+  // unlock failed its integrity check (bit rot in the payload).
   // The backend decrypts the backup with these credentials first; only then is
   // the damaged file renamed aside (never deleted) and the backup restored.
-  let { vault, onclose, onrecovered }: { vault: VaultCard; onclose: () => void; onrecovered: () => void } = $props();
+  type RecoverTarget = Pick<VaultCard, "id" | "name" | "path" | "color" | "keyfile_required">;
+
+  let {
+    vault,
+    hideNames = false,
+    onclose,
+    onrecovered,
+  }: {
+    vault: RecoverTarget;
+    /** "Hide vault names and paths on lock screen" is on: show neither. */
+    hideNames?: boolean;
+    onclose: () => void;
+    onrecovered: () => void;
+  } = $props();
 
   let password = $state("");
   let keyfile = $state<{ path: string; info: KeyfileInfo } | null>(null);
@@ -51,17 +65,19 @@
     <div class="flex items-center gap-3">
       <div class="shrink-0"><Spindle size={52} spin="off" color={vault.color} /></div>
       <div class="min-w-0">
-        <p class="truncate text-[15px] font-semibold text-zinc-50">{vault.name}</p>
-        <p class="flex max-w-full font-mono text-[10.5px] text-zinc-500" title={vault.path}>
-          <span class="truncate">{dir}</span><span class="shrink-0 text-zinc-300">{file}</span>
-        </p>
+        <p class="truncate text-[15px] font-semibold text-zinc-50">{hideNames ? "This vault" : vault.name}</p>
+        {#if !hideNames}
+          <p class="flex max-w-full font-mono text-[10.5px] text-zinc-500" title={vault.path}>
+            <span class="truncate">{dir}</span><span class="shrink-0 text-zinc-300">{file}</span>
+          </p>
+        {/if}
       </div>
     </div>
 
     <p class="text-xs leading-5 text-zinc-400">
       The vault file is damaged, but its backup copy (<span class="font-mono">.bak</span>) is intact. Enter the master
-      password to check the backup. If it opens, the damaged file is renamed to
-      <span class="font-mono">{file}.corrupt-…</span> (not deleted) and the backup becomes your vault. This is not an
+      password to check both files. If it opens, the damaged file is renamed to
+      <span class="font-mono">{hideNames ? "" : file}.corrupt-…</span> (not deleted) and the backup becomes your vault. This is not an
       undo: the backup holds the same data as the vault did when you last unlocked it.
     </p>
 

@@ -137,6 +137,13 @@ impl From<VaultError> for CmdError {
             V::Crypto(C::InvalidRecoveryCode) => {
                 Self::new("RECOVERY_CODE_INVALID", C::InvalidRecoveryCode.to_string())
             }
+            // Not damage: a newer shush wrote it (issue #362).
+            V::UnsupportedVersion(v) if v > vault::container::FORMAT_VERSION => Self::new(
+                "VAULT_UNREADABLE",
+                format!(
+                    "This vault was saved by a newer version of shush (file format {v}). Update shush to open it; it is not damaged."
+                ),
+            ),
             V::NotAVault
             | V::WrongKind(_)
             | V::UnsupportedVersion(_)
@@ -320,6 +327,16 @@ struct VaultStatus {
     can_recover: bool,
 }
 
+/// Fills the header-derived fields of a status (public header facts) from
+/// the header `h` of the file at `src`.
+fn fill_from_header(status: &mut VaultStatus, src: &Path, h: &vault::container::Header) {
+    status.keyfile_required = Some(h.keyfile_required);
+    status.recovery_available = h.envelope.is_some() && h.keyfile_required;
+    status.format_version = vault::read_format_version(src).ok();
+    status.cipher = Some(cipher_info(h.suite));
+    status.kdf = Some(h.kdf);
+}
+
 fn status_for(
     entry: Option<&VaultEntry>,
     path: &Path,
@@ -361,42 +378,39 @@ fn status_for(
         ));
     }
     if status.exists {
-        match vault::read_header(path) {
-            Ok(h) => {
-                status.keyfile_required = Some(h.keyfile_required);
-                status.recovery_available = h.envelope.is_some() && h.keyfile_required;
-                status.format_version = vault::read_format_version(path).ok();
-                status.cipher = Some(cipher_info(h.suite));
-                status.kdf = Some(h.kdf);
-                status.can_delete = true;
-                // The header reads but the layout is broken (a sync client
-                // cut the file short, issue #170): unlock would fail too.
-                if !unlocked && vault::recover::can_recover(path) {
-                    status.can_recover = true;
-                    status.error = Some(CmdError::new(
-                        "VAULT_UNREADABLE",
-                        "The vault file is damaged, but its backup (.bak) is intact. You can recover it from the backup or delete this vault, using its master password.",
-                    ));
-                }
-            }
-            Err(e) => {
+        // Header and layout only: the whole file is not read for a status.
+        // `.bak` is only looked at when the main file is damaged.
+        match vault::check_structure_file(path) {
+            Err(e)
+                if !unlocked
+                    && vault::recover::is_damage(&e)
+                    && vault::recover::backup_intact(path) =>
+            {
+                // Damaged, but `.bak` stands in: its header says what the
+                // recovery dialog must ask for (a damaged one may lie).
                 let bak = vault::container::sibling(path, "bak");
-                if bak.is_file() {
-                    if let Ok(bh) = vault::read_header(&bak) {
-                        status.keyfile_required = Some(bh.keyfile_required);
-                        status.cipher = Some(cipher_info(bh.suite));
-                        status.kdf = Some(bh.kdf);
-                        status.can_delete = true;
-                        status.can_recover =
-                            vault::recover::is_damage(&e) && vault::recover::can_recover(path);
-                        status.error = Some(CmdError::new(
-                            "VAULT_UNREADABLE",
-                            "Vault header is unreadable, but its backup (.bak) is intact. You can recover it from the backup or delete this vault, using its master password.",
-                        ));
-                    }
+                if let Ok(bh) = vault::read_header(&bak) {
+                    fill_from_header(&mut status, &bak, &bh);
                 }
-                if status.error.is_none() {
-                    status.error = Some(e.into());
+                status.can_delete = true;
+                status.can_recover = true;
+                status.error = Some(CmdError::new(
+                    "VAULT_UNREADABLE",
+                    "The vault file is damaged, but its backup (.bak) is intact. You can recover it from the backup or delete this vault, using its master password.",
+                ));
+            }
+            Err(e) if !unlocked => {
+                // Report what is really wrong: a vault made by a newer shush
+                // is not damaged, and must not be offered for deletion.
+                if let Ok(h) = vault::read_header(path) {
+                    fill_from_header(&mut status, path, &h);
+                }
+                status.error = Some(e.into());
+            }
+            _ => {
+                if let Ok(h) = vault::read_header(path) {
+                    fill_from_header(&mut status, path, &h);
+                    status.can_delete = true;
                 }
             }
         }
@@ -682,16 +696,23 @@ fn authenticate_for_delete_blocking(
     keyfile_path: Option<&str>,
 ) -> Result<(), CmdError> {
     let bak = vault::container::sibling(path, "bak");
-    let auth_path = if vault::read_header(path).is_ok() {
-        path.to_path_buf()
-    } else if bak.is_file() && vault::read_header(&bak).is_ok() {
-        bak
-    } else {
-        vault::read_header(path)?;
-        unreachable!()
-    };
-    let v = unlock_blocking(&auth_path, password, keyfile_path)?;
-    drop(v);
+    match vault::check_structure_file(path) {
+        Ok(()) => match unlock_blocking(path, password, keyfile_path) {
+            Ok(v) => drop(v),
+            // Bit rot in the payload: the credentials were proven by the
+            // header, so the intact `.bak` may stand in (issue #362).
+            Err(e) if e.code == "VAULT_TAMPERED" && vault::recover::backup_intact(path) => {
+                drop(unlock_blocking(&bak, password, keyfile_path)?);
+            }
+            Err(e) => return Err(e),
+        },
+        // A truncated or broken file: its `.bak` stands in. Anything else
+        // (a newer format, a busy file) keeps its own error.
+        Err(e) if vault::recover::is_damage(&e) && vault::recover::backup_intact(path) => {
+            drop(unlock_blocking(&bak, password, keyfile_path)?);
+        }
+        Err(e) => return Err(e.into()),
+    }
     Ok(())
 }
 
@@ -877,11 +898,24 @@ async fn recover_vault_from_backup(
         if lock.is_none() {
             return Err(VaultError::Io(std::io::ErrorKind::PermissionDenied).into());
         }
-        vault::recover::recover_from_backup(&entry.path, |bytes| -> Result<(), CmdError> {
-            OpenVault::unlock(bytes, password.as_bytes(), digest.as_ref()).map(drop)?;
-            // Someone may have unlocked during the slow KDF.
-            require_locked(&app)
-        })?;
+        vault::recover::recover_from_backup(
+            &entry.path,
+            // Bit rot in the payload (issue #362): only these credentials,
+            // which open the header, can say the payload alone is broken.
+            // Wrong credentials are reported as such, not as "not damaged".
+            |main| -> Result<bool, CmdError> {
+                match OpenVault::unlock(main, password.as_bytes(), digest.as_ref()) {
+                    Ok(_) => Ok(false),
+                    Err(VaultError::Crypto(CryptoError::AuthenticationFailed)) => Ok(true),
+                    Err(e) => Err(e.into()),
+                }
+            },
+            |bytes| -> Result<(), CmdError> {
+                OpenVault::unlock(bytes, password.as_bytes(), digest.as_ref()).map(drop)?;
+                // Someone may have unlocked during the slow KDF.
+                require_locked(&app)
+            },
+        )?;
         Ok(())
     })
     .await
@@ -4777,6 +4811,138 @@ mod tests {
                 .code,
             "VAULT_TAMPERED"
         );
+    }
+
+    fn vault_with_bak(dir: &Path) -> (PathBuf, PathBuf) {
+        let vault_file = dir.join("vault.shush");
+        let bak_file = dir.join("vault.shush.bak");
+        create_vault_blocking(
+            &vault_file,
+            b"long enough",
+            &KeyfileChoice::None,
+            1,
+            POLICY_MIN,
+        )
+        .unwrap();
+        std::fs::copy(&vault_file, &bak_file).unwrap();
+        (vault_file, bak_file)
+    }
+
+    #[test]
+    fn newer_format_is_not_called_damaged_nor_deletable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault_file, _bak) = vault_with_bak(dir.path());
+        let mut bytes = std::fs::read(&vault_file).unwrap();
+        bytes[5] = 0xEE; // a version this build does not know
+        std::fs::write(&vault_file, &bytes).unwrap();
+        let status = status_for(None, &vault_file, false, false, false);
+        let err = status.error.unwrap();
+        assert!(err.message.contains("newer version"), "{}", err.message);
+        assert!(!err.message.contains("delete"), "{}", err.message);
+        assert!(!status.can_recover);
+        assert!(!status.can_delete);
+        assert_eq!(
+            authenticate_for_delete_blocking(&vault_file, b"long enough", None)
+                .unwrap_err()
+                .code,
+            err.code
+        );
+    }
+
+    #[test]
+    fn zeroed_version_is_damage_not_a_newer_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault_file, _bak) = vault_with_bak(dir.path());
+        let mut bytes = std::fs::read(&vault_file).unwrap();
+        bytes[5] = 0;
+        bytes[6] = 0;
+        std::fs::write(&vault_file, &bytes).unwrap();
+        let status = status_for(None, &vault_file, false, false, false);
+        let err = status.error.unwrap();
+        assert!(!err.message.contains("newer version"), "{}", err.message);
+        assert!(status.can_recover && status.can_delete);
+        assert!(authenticate_for_delete_blocking(&vault_file, b"long enough", None).is_ok());
+    }
+
+    #[test]
+    fn truncated_body_deletes_through_the_backup_and_takes_its_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault_file, bak_file) = vault_with_bak(dir.path());
+        // The damaged main file has a header that still reads but differs
+        // from `.bak` (another cipher): the status must describe `.bak`.
+        let other = dir.path().join("other.shush");
+        create_vault_blocking(&other, b"long enough", &KeyfileChoice::None, 2, POLICY_MIN).unwrap();
+        let cut = std::fs::read(&other).unwrap();
+        std::fs::write(&vault_file, &cut[..cut.len() - 1]).unwrap();
+        assert!(
+            vault::read_header(&vault_file).is_ok(),
+            "header still reads"
+        );
+        let status = status_for(None, &vault_file, false, false, false);
+        assert!(status.can_delete && status.can_recover);
+        assert_eq!(status.cipher.as_ref().map(|c| c.id), Some(1), "from .bak");
+        assert!(authenticate_for_delete_blocking(&vault_file, b"long enough", None).is_ok());
+
+        // No usable backup: nothing can authenticate, so no Delete button.
+        std::fs::remove_file(&bak_file).unwrap();
+        let status = status_for(None, &vault_file, false, false, false);
+        assert!(!status.can_delete && !status.can_recover);
+        assert!(status.error.is_some());
+    }
+
+    #[test]
+    fn payload_bit_rot_recovers_from_the_backup_and_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault_file, bak_file) = vault_with_bak(dir.path());
+        let good = std::fs::read(&bak_file).unwrap();
+        let mut bytes = good.clone();
+        let fixed = vault::container::FIXED_LEN_V4;
+        let slot_len = (bytes.len() - fixed) / vault::slots::SLOT_COUNT;
+        let in_payload = CipherSuite::Aes256Gcm.nonce_len() + vault::slots::SLOT_HEADER_CT_LEN + 10;
+        for i in 0..vault::slots::SLOT_COUNT {
+            bytes[fixed + i * slot_len + in_payload] ^= 1;
+        }
+        std::fs::write(&vault_file, &bytes).unwrap();
+
+        assert!(authenticate_for_delete_blocking(&vault_file, b"long enough", None).is_ok());
+        assert_eq!(
+            authenticate_for_delete_blocking(&vault_file, b"wrong horse", None)
+                .unwrap_err()
+                .code,
+            "WRONG_CREDENTIALS"
+        );
+        let rotted = |pw: &'static [u8]| {
+            move |b: &[u8]| -> Result<bool, CmdError> {
+                match OpenVault::unlock(b, pw, None) {
+                    Ok(_) => Ok(false),
+                    Err(VaultError::Crypto(CryptoError::AuthenticationFailed)) => Ok(true),
+                    Err(e) => Err(e.into()),
+                }
+            }
+        };
+        let verify = |pw: &'static [u8]| {
+            move |b: &[u8]| -> Result<(), CmdError> {
+                OpenVault::unlock(b, pw, None).map(drop).map_err(Into::into)
+            }
+        };
+        assert_eq!(
+            vault::recover::recover_from_backup(
+                &vault_file,
+                rotted(b"wrong horse"),
+                verify(b"wrong horse")
+            )
+            .unwrap_err()
+            .code,
+            "WRONG_CREDENTIALS"
+        );
+        assert_eq!(std::fs::read(&vault_file).unwrap(), bytes);
+        vault::recover::recover_from_backup(
+            &vault_file,
+            rotted(b"long enough"),
+            verify(b"long enough"),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&vault_file).unwrap(), good);
     }
 
     #[test]
