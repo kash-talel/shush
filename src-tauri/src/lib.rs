@@ -138,7 +138,7 @@ impl From<VaultError> for CmdError {
                 Self::new("RECOVERY_CODE_INVALID", C::InvalidRecoveryCode.to_string())
             }
             // Not damage: a newer shush wrote it (issue #362).
-            V::UnsupportedVersion(v) => Self::new(
+            V::UnsupportedVersion(v) if v > vault::container::FORMAT_VERSION => Self::new(
                 "VAULT_UNREADABLE",
                 format!(
                     "This vault was saved by a newer version of shush (file format {v}). Update shush to open it; it is not damaged."
@@ -146,6 +146,7 @@ impl From<VaultError> for CmdError {
             ),
             V::NotAVault
             | V::WrongKind(_)
+            | V::UnsupportedVersion(_)
             | V::Truncated
             | V::Malformed(_)
             | V::TooLarge
@@ -378,10 +379,13 @@ fn status_for(
     }
     if status.exists {
         // Header and layout only: the whole file is not read for a status.
-        let structure = vault::check_structure_file(path);
-        let backup_ok = vault::recover::backup_intact(path);
-        match structure {
-            Err(e) if !unlocked && vault::recover::is_damage(&e) && backup_ok => {
+        // `.bak` is only looked at when the main file is damaged.
+        match vault::check_structure_file(path) {
+            Err(e)
+                if !unlocked
+                    && vault::recover::is_damage(&e)
+                    && vault::recover::backup_intact(path) =>
+            {
                 // Damaged, but `.bak` stands in: its header says what the
                 // recovery dialog must ask for (a damaged one may lie).
                 let bak = vault::container::sibling(path, "bak");
@@ -898,11 +902,13 @@ async fn recover_vault_from_backup(
             &entry.path,
             // Bit rot in the payload (issue #362): only these credentials,
             // which open the header, can say the payload alone is broken.
-            |main| {
-                matches!(
-                    OpenVault::unlock(main, password.as_bytes(), digest.as_ref()),
-                    Err(VaultError::Crypto(CryptoError::AuthenticationFailed))
-                )
+            // Wrong credentials are reported as such, not as "not damaged".
+            |main| -> Result<bool, CmdError> {
+                match OpenVault::unlock(main, password.as_bytes(), digest.as_ref()) {
+                    Ok(_) => Ok(false),
+                    Err(VaultError::Crypto(CryptoError::AuthenticationFailed)) => Ok(true),
+                    Err(e) => Err(e.into()),
+                }
             },
             |bytes| -> Result<(), CmdError> {
                 OpenVault::unlock(bytes, password.as_bytes(), digest.as_ref()).map(drop)?;
@@ -4844,13 +4850,37 @@ mod tests {
     }
 
     #[test]
+    fn zeroed_version_is_damage_not_a_newer_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault_file, _bak) = vault_with_bak(dir.path());
+        let mut bytes = std::fs::read(&vault_file).unwrap();
+        bytes[5] = 0;
+        bytes[6] = 0;
+        std::fs::write(&vault_file, &bytes).unwrap();
+        let status = status_for(None, &vault_file, false, false, false);
+        let err = status.error.unwrap();
+        assert!(!err.message.contains("newer version"), "{}", err.message);
+        assert!(status.can_recover && status.can_delete);
+        assert!(authenticate_for_delete_blocking(&vault_file, b"long enough", None).is_ok());
+    }
+
+    #[test]
     fn truncated_body_deletes_through_the_backup_and_takes_its_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let (vault_file, bak_file) = vault_with_bak(dir.path());
-        let good = std::fs::read(&bak_file).unwrap();
-        std::fs::write(&vault_file, &good[..good.len() - 1]).unwrap();
+        // The damaged main file has a header that still reads but differs
+        // from `.bak` (another cipher): the status must describe `.bak`.
+        let other = dir.path().join("other.shush");
+        create_vault_blocking(&other, b"long enough", &KeyfileChoice::None, 2, POLICY_MIN).unwrap();
+        let cut = std::fs::read(&other).unwrap();
+        std::fs::write(&vault_file, &cut[..cut.len() - 1]).unwrap();
+        assert!(
+            vault::read_header(&vault_file).is_ok(),
+            "header still reads"
+        );
         let status = status_for(None, &vault_file, false, false, false);
         assert!(status.can_delete && status.can_recover);
+        assert_eq!(status.cipher.as_ref().map(|c| c.id), Some(1), "from .bak");
         assert!(authenticate_for_delete_blocking(&vault_file, b"long enough", None).is_ok());
 
         // No usable backup: nothing can authenticate, so no Delete button.
@@ -4882,11 +4912,12 @@ mod tests {
             "WRONG_CREDENTIALS"
         );
         let rotted = |pw: &'static [u8]| {
-            move |b: &[u8]| {
-                matches!(
-                    OpenVault::unlock(b, pw, None),
-                    Err(VaultError::Crypto(CryptoError::AuthenticationFailed))
-                )
+            move |b: &[u8]| -> Result<bool, CmdError> {
+                match OpenVault::unlock(b, pw, None) {
+                    Ok(_) => Ok(false),
+                    Err(VaultError::Crypto(CryptoError::AuthenticationFailed)) => Ok(true),
+                    Err(e) => Err(e.into()),
+                }
             }
         };
         let verify = |pw: &'static [u8]| {
@@ -4894,12 +4925,16 @@ mod tests {
                 OpenVault::unlock(b, pw, None).map(drop).map_err(Into::into)
             }
         };
-        assert!(vault::recover::recover_from_backup(
-            &vault_file,
-            rotted(b"wrong horse"),
-            verify(b"wrong horse")
-        )
-        .is_err());
+        assert_eq!(
+            vault::recover::recover_from_backup(
+                &vault_file,
+                rotted(b"wrong horse"),
+                verify(b"wrong horse")
+            )
+            .unwrap_err()
+            .code,
+            "WRONG_CREDENTIALS"
+        );
         assert_eq!(std::fs::read(&vault_file).unwrap(), bytes);
         vault::recover::recover_from_backup(
             &vault_file,

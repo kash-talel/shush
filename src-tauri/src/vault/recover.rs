@@ -20,10 +20,13 @@ pub const CORRUPT_PREFIX: &str = "corrupt-";
 /// Whether the main file's failure means "damaged" (as opposed to a newer
 /// format, a busy file or a missing one), so that `.bak` may stand in for it.
 pub fn is_damage(e: &VaultError) -> bool {
-    matches!(
-        e,
-        VaultError::NotAVault | VaultError::Truncated | VaultError::Malformed(_)
-    )
+    match e {
+        VaultError::NotAVault | VaultError::Truncated | VaultError::Malformed(_) => true,
+        // Below the first format: zeroed or flipped version bytes, not a
+        // newer shush (issue #362).
+        VaultError::UnsupportedVersion(v) => *v < super::container::FORMAT_VERSION_V1,
+        _ => false,
+    }
 }
 
 /// Whether `.bak` is there and structurally intact (header and length only).
@@ -79,9 +82,10 @@ fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
 /// Two kinds of damage qualify (issue #362): a broken header or layout
 /// ([`can_recover`]), and bit rot inside the encrypted payload, which leaves
 /// both valid. The second can only be told apart with the credentials, so
-/// `main_rotted` receives the main file's bytes and must return true only if
-/// the user's credentials open its header and its payload then fails the
-/// integrity check. An intact vault, or wrong credentials, never qualify, so
+/// `main_rotted` receives the main file's bytes and must return `Ok(true)`
+/// only if the user's credentials open its header and its payload then fails
+/// the integrity check; wrong credentials should be returned as an error so
+/// the user is told so, not that nothing is damaged. An intact vault, or wrong credentials, never qualify, so
 /// a good file is never rolled back to the older `.bak`.
 ///
 /// `verify` receives the `.bak` bytes and must fully decrypt them with the
@@ -93,14 +97,14 @@ fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
 /// Returns the quarantine path.
 pub fn recover_from_backup<E: From<VaultError>>(
     path: &Path,
-    main_rotted: impl FnOnce(&[u8]) -> bool,
+    main_rotted: impl FnOnce(&[u8]) -> Result<bool, E>,
     verify: impl FnOnce(&[u8]) -> Result<(), E>,
 ) -> Result<PathBuf, E> {
     let eligible = can_recover(path)
         || (path.is_file()
             && check_structure_file(path).is_ok()
             && backup_intact(path)
-            && main_rotted(&read_vault_file(path)?));
+            && main_rotted(&read_vault_file(path)?)?);
     if !eligible {
         return Err(VaultError::Malformed("no damaged vault with an intact backup").into());
     }
@@ -156,7 +160,7 @@ mod tests {
         let good = fs::read(&bak).unwrap();
         fs::write(&v, b"damaged header").unwrap();
 
-        let q = recover_from_backup(&v, |_| false, verify_pw(b"pw")).unwrap();
+        let q = recover_from_backup(&v, |_| Ok(false), verify_pw(b"pw")).unwrap();
         assert_eq!(fs::read(&v).unwrap(), good);
         assert_eq!(
             fs::read(&bak).unwrap(),
@@ -180,7 +184,7 @@ mod tests {
         let bak_before = fs::read(&bak).unwrap();
         fs::write(&v, b"damaged header").unwrap();
 
-        assert!(recover_from_backup(&v, |_| false, verify_pw(b"nope")).is_err());
+        assert!(recover_from_backup(&v, |_| Ok(false), verify_pw(b"nope")).is_err());
         assert_eq!(fs::read(&v).unwrap(), b"damaged header");
         assert_eq!(fs::read(&bak).unwrap(), bak_before);
         let names: Vec<_> = fs::read_dir(v.parent().unwrap())
@@ -195,7 +199,7 @@ mod tests {
     fn not_offered_when_main_missing_or_intact_or_no_bak() {
         let (_dir, v) = setup();
         assert!(!can_recover(&v), "intact main");
-        assert!(recover_from_backup(&v, |_| false, verify_pw(b"pw")).is_err());
+        assert!(recover_from_backup(&v, |_| Ok(false), verify_pw(b"pw")).is_err());
         let bak = sibling(&v, "bak");
         fs::write(&v, b"damaged").unwrap();
         assert!(can_recover(&v));
@@ -216,7 +220,7 @@ mod tests {
         assert!(crate::vault::read_header(&v).is_ok(), "header still reads");
         assert!(can_recover(&v));
 
-        let q = recover_from_backup(&v, |_| false, verify_pw(b"pw")).unwrap();
+        let q = recover_from_backup(&v, |_| Ok(false), verify_pw(b"pw")).unwrap();
         assert_eq!(fs::read(&v).unwrap(), good);
         assert_eq!(fs::read(&bak).unwrap(), good);
         assert_eq!(fs::read(&q).unwrap(), cut);
@@ -230,7 +234,7 @@ mod tests {
         fs::write(&v, b"damaged").unwrap();
         fs::write(&bak, &good[..good.len() - 1]).unwrap();
         assert!(!can_recover(&v));
-        assert!(recover_from_backup(&v, |_| false, verify_pw(b"pw")).is_err());
+        assert!(recover_from_backup(&v, |_| Ok(false), verify_pw(b"pw")).is_err());
         assert_eq!(fs::read(&v).unwrap(), b"damaged");
     }
 
@@ -250,9 +254,12 @@ mod tests {
             let good = fs::read(&bak).unwrap();
             fs::write(&v, &good[..10]).unwrap();
 
-            let q =
-                recover_from_backup(&v, |_| false, |b| OpenVault::unlock(b, pw, None).map(drop))
-                    .unwrap();
+            let q = recover_from_backup(
+                &v,
+                |_| Ok(false),
+                |b| OpenVault::unlock(b, pw, None).map(drop),
+            )
+            .unwrap();
             assert_eq!(fs::read(&v).unwrap(), good);
             assert_eq!(fs::read(&bak).unwrap(), good);
             assert!(q.exists());
@@ -273,14 +280,11 @@ mod tests {
         fs::write(v, bytes).unwrap();
     }
 
-    fn rotted(pw: &'static [u8]) -> impl FnOnce(&[u8]) -> bool {
-        move |b| {
-            matches!(
-                OpenVault::unlock(b, pw, None),
-                Err(VaultError::Crypto(
-                    crate::crypto::CryptoError::AuthenticationFailed
-                ))
-            )
+    fn rotted(pw: &'static [u8]) -> impl FnOnce(&[u8]) -> Result<bool, VaultError> {
+        move |b| match OpenVault::unlock(b, pw, None) {
+            Ok(_) => Ok(false),
+            Err(VaultError::Crypto(crate::crypto::CryptoError::AuthenticationFailed)) => Ok(true),
+            Err(e) => Err(e),
         }
     }
 
@@ -305,7 +309,11 @@ mod tests {
         let (_dir, v) = setup();
         rot_payload(&v);
         let before = fs::read(&v).unwrap();
-        assert!(recover_from_backup(&v, rotted(b"nope"), verify_pw(b"nope")).is_err());
+        assert_eq!(
+            recover_from_backup(&v, rotted(b"nope"), verify_pw(b"nope")).unwrap_err(),
+            VaultError::Crypto(crate::crypto::CryptoError::WrongCredentials),
+            "told the password is wrong, not that nothing is damaged"
+        );
         assert_eq!(fs::read(&v).unwrap(), before);
     }
 

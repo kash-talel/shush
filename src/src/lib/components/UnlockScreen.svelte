@@ -18,6 +18,7 @@
     toCmdError,
     unlock,
     unlockWithRecovery,
+    vaultStatus,
     type AutoLockReason,
     type CmdError,
     type KeyfileInfo,
@@ -210,6 +211,8 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    // The recover dialog owns the keyboard while it is open.
+    if (recovering) return;
     if (e.key === "Escape" && unsealed && !busy) {
       e.preventDefault();
       void reseal();
@@ -470,12 +473,19 @@
 {#if recovering && vault.id !== null && vault.name !== null}
   <RecoverVaultDialog
     vault={{ id: vault.id, name: vault.name, path: vault.path, color: vault.color, keyfile_required: vault.keyfile_required }}
+    hideNames={vault.hide_names}
     onclose={() => (recovering = false)}
-    onrecovered={() => {
+    onrecovered={async () => {
       recovering = false;
       error = null;
       password = "";
       passwordInput?.focus();
+      // Fresh header facts and the new quarantine file for the banner.
+      try {
+        onswitch(await vaultStatus());
+      } catch (e) {
+        error = toCmdError(e);
+      }
     }}
   />
 {/if}
