@@ -118,7 +118,7 @@ const _: () = assert!(V1_OFF_PAYLOAD_LEN + 4 == V1_HEADER_LEN);
 
 /// Where the version-dependent payload fields live.
 #[derive(Debug, Clone, Copy)]
-struct Layout {
+pub(crate) struct Layout {
     save_id: Option<usize>,
     payload_nonce: usize,
     payload_len: usize,
@@ -358,6 +358,23 @@ pub struct Sealed<'a> {
 /// structural rule before any cryptography runs. Format v3 vaults are parsed
 /// by [`super::slots::parse`].
 pub fn parse(bytes: &[u8]) -> Result<Sealed<'_>, VaultError> {
+    let (header, version, layout) = check_layout(bytes, bytes.len())?;
+    Ok(Sealed {
+        header,
+        version,
+        layout,
+        bytes,
+    })
+}
+
+/// The structural rules of [`parse`], from the file's first bytes (at least
+/// `HEADER_LEN` of them, or all of a shorter file) and its total length, so a
+/// status check need not read the whole file (issue #362).
+pub(crate) fn check_layout(
+    prefix: &[u8],
+    total_len: usize,
+) -> Result<(Header, u16, Layout), VaultError> {
+    let bytes = prefix;
     let header = Header::parse(bytes)?;
     let version = read_version(bytes);
     if version > FORMAT_VERSION_V2 {
@@ -380,17 +397,12 @@ pub fn parse(bytes: &[u8]) -> Result<Sealed<'_>, VaultError> {
     if (payload_len as usize) < TAG_LEN {
         return Err(VaultError::Malformed("payload shorter than tag"));
     }
-    match (bytes.len() - layout.header_len).cmp(&(payload_len as usize)) {
+    match (total_len - layout.header_len).cmp(&(payload_len as usize)) {
         std::cmp::Ordering::Less => return Err(VaultError::Truncated),
         std::cmp::Ordering::Greater => return Err(VaultError::Malformed("trailing bytes")),
         std::cmp::Ordering::Equal => {}
     }
-    Ok(Sealed {
-        header,
-        version,
-        layout,
-        bytes,
-    })
+    Ok((header, version, layout))
 }
 
 impl Sealed<'_> {

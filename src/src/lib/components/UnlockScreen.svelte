@@ -6,6 +6,7 @@
   import PasswordField from "./PasswordField.svelte";
   import KeyfileAttach from "./KeyfileAttach.svelte";
   import VaultShelf from "./VaultShelf.svelte";
+  import RecoverVaultDialog from "./RecoverVaultDialog.svelte";
   import {
     AUTO_LOCK_EVENT,
     describeAutoLock,
@@ -47,8 +48,11 @@
   let useRecovery = $state(false);
   let recoveryCode = $state("");
   let busy = $state(false);
+  // Bit rot in the payload only shows once the right password fails the integrity check (issue #362).
+  let recovering = $state(false);
   // Seeded once from the header check; the screen re-mounts after every lock.
   let error = $state<CmdError | null>(untrack(() => vault.error));
+  const canRecoverTampered = $derived(error?.code === "VAULT_TAMPERED" && vault.id !== null && vault.name !== null);
   let passwordInput: HTMLInputElement | undefined = $state();
   let caseButton: HTMLElement | undefined = $state();
 
@@ -419,6 +423,9 @@
                 <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                 <span><span class="font-mono">[{error.code}]</span> {error.message}</span>
               </p>
+              {#if canRecoverTampered}
+                <button type="button" class="mt-1 text-xs text-zinc-300 underline underline-offset-2 hover:text-zinc-50" onclick={() => (recovering = true)}>Recover from backup</button>
+              {/if}
             {/if}
           </div>
 
@@ -459,6 +466,19 @@
     </div>
   </div>
 </section>
+
+{#if recovering && vault.id !== null && vault.name !== null}
+  <RecoverVaultDialog
+    vault={{ id: vault.id, name: vault.name, path: vault.path, color: vault.color, keyfile_required: vault.keyfile_required }}
+    onclose={() => (recovering = false)}
+    onrecovered={() => {
+      recovering = false;
+      error = null;
+      password = "";
+      passwordInput?.focus();
+    }}
+  />
+{/if}
 
 <style>
   /* Height-animating reveal: grid rows go 0fr → 1fr, so the centred column

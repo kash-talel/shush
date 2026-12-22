@@ -7,10 +7,13 @@
   import KeyfileAttach from "./KeyfileAttach.svelte";
   import { recoverVaultFromBackup, splitPath, toCmdError, type CmdError, type KeyfileInfo, type VaultCard } from "../tauri-bridge";
 
-  // Offered only when the vault file is damaged but its backup (.bak) reads.
+  // Offered when the vault file is damaged but its backup (.bak) reads, or when an
+  // unlock failed its integrity check (bit rot in the payload).
   // The backend decrypts the backup with these credentials first; only then is
   // the damaged file renamed aside (never deleted) and the backup restored.
-  let { vault, onclose, onrecovered }: { vault: VaultCard; onclose: () => void; onrecovered: () => void } = $props();
+  type RecoverTarget = Pick<VaultCard, "id" | "name" | "path" | "color" | "keyfile_required">;
+
+  let { vault, onclose, onrecovered }: { vault: RecoverTarget; onclose: () => void; onrecovered: () => void } = $props();
 
   let password = $state("");
   let keyfile = $state<{ path: string; info: KeyfileInfo } | null>(null);
@@ -60,7 +63,7 @@
 
     <p class="text-xs leading-5 text-zinc-400">
       The vault file is damaged, but its backup copy (<span class="font-mono">.bak</span>) is intact. Enter the master
-      password to check the backup. If it opens, the damaged file is renamed to
+      password to check both files. If it opens, the damaged file is renamed to
       <span class="font-mono">{file}.corrupt-…</span> (not deleted) and the backup becomes your vault. This is not an
       undo: the backup holds the same data as the vault did when you last unlocked it.
     </p>
