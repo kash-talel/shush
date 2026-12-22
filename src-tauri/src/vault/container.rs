@@ -716,6 +716,31 @@ mod tests {
         }
     }
 
+    /// The header-only check (`check_layout` on a 512-byte prefix plus the
+    /// length, issue #362) agrees with `parse` on legacy v1 and v2 files
+    /// longer than the prefix, at every cut and with a trailing byte.
+    #[test]
+    fn layout_from_prefix_agrees_with_parse_for_v1_and_v2() {
+        let k = keys(11);
+        let h = header(CipherSuite::Aes256Gcm);
+        let plain = vec![7u8; 1000];
+        for file in [seal_v1(&h, &k, &plain), seal(&h, &k, &plain).unwrap()] {
+            let mut long = file.clone();
+            long.push(0);
+            let mut cuts: Vec<usize> = (0..300).collect();
+            cuts.extend([511, 512, 513, file.len() - 1, file.len()]);
+            for img in cuts.iter().map(|&c| &file[..c]).chain([long.as_slice()]) {
+                let prefix = &img[..img.len().min(512)];
+                assert_eq!(
+                    check_layout(prefix, img.len()).err(),
+                    parse(img).err(),
+                    "length {}",
+                    img.len()
+                );
+            }
+        }
+    }
+
     #[test]
     fn version_relabel_between_v1_and_v2_is_detected() {
         // The version is in the canary AAD, so relabelling fails the canary.

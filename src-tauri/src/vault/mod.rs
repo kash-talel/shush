@@ -1023,6 +1023,10 @@ pub fn check_structure_file(path: &Path) -> Result<(), VaultError> {
 
 /// More than the longest fixed header (`FIXED_LEN_V4`, `HEADER_LEN`).
 const STRUCTURE_PREFIX_LEN: usize = 512;
+const _: () = assert!(
+    STRUCTURE_PREFIX_LEN >= container::HEADER_LEN
+        && STRUCTURE_PREFIX_LEN >= container::FIXED_LEN_V4
+);
 
 fn check_structure_prefix(prefix: &[u8], total_len: usize) -> Result<(), VaultError> {
     let header = Header::parse(prefix)?;
