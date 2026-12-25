@@ -189,9 +189,18 @@
     passwordInput?.select();
   }
 
-  // The second click of a double-click that unsealed the case must not reseal it.
-  function resealFromCase(event: MouseEvent) {
+  // The second click of a double-click must not undo what the first one did.
+  function unsealFromCase(event: MouseEvent) {
     if (event.detail > 1) return;
+    void unseal();
+  }
+
+  function resealFromCase(event: MouseEvent) {
+    if (event.detail > 1) {
+      // Pressing the case again took the focus from the password field.
+      passwordInput?.focus({ preventScroll: true });
+      return;
+    }
     void reseal();
   }
 
@@ -263,7 +272,8 @@
         label={unsealed ? "Reseal vault case and choose another vault" : `Unseal the vault${vault.name && !vault.hide_names ? ` ${vault.name}` : ""}`}
         expanded={unsealed}
         controls="unlock-form"
-        onclick={unsealed ? resealFromCase : unseal}
+        disabled={busy}
+        onclick={unsealed ? resealFromCase : unsealFromCase}
         onshudderend={() => (shudder = false)}
       />
     </div>
