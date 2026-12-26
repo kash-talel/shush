@@ -880,11 +880,16 @@ async fn delete_vault(
 #[tauri::command]
 async fn recover_vault_from_backup(
     app: tauri::AppHandle,
-    id: String,
-    password: String,
-    keyfile_path: Option<String>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), CmdError> {
-    let password = Zeroizing::new(password);
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Meta {
+        id: String,
+        keyfile_path: Option<String>,
+    }
+    let (Meta { id, keyfile_path }, mut secrets) = parse_secret_frame::<Meta>(request.body(), 1)?;
+    let password = secrets.remove(0);
     require_locked(&app)?;
     let entry = edit_registry(&app, |reg, _| {
         Ok(reg.get(&id).cloned().ok_or(RegistryError::UnknownVault)?)
@@ -904,14 +909,14 @@ async fn recover_vault_from_backup(
             // which open the header, can say the payload alone is broken.
             // Wrong credentials are reported as such, not as "not damaged".
             |main| -> Result<bool, CmdError> {
-                match OpenVault::unlock(main, password.as_bytes(), digest.as_ref()) {
+                match OpenVault::unlock(main, password.as_slice(), digest.as_ref()) {
                     Ok(_) => Ok(false),
                     Err(VaultError::Crypto(CryptoError::AuthenticationFailed)) => Ok(true),
                     Err(e) => Err(e.into()),
                 }
             },
             |bytes| -> Result<(), CmdError> {
-                OpenVault::unlock(bytes, password.as_bytes(), digest.as_ref()).map(drop)?;
+                OpenVault::unlock(bytes, password.as_slice(), digest.as_ref()).map(drop)?;
                 // Someone may have unlocked during the slow KDF.
                 require_locked(&app)
             },
@@ -1558,7 +1563,9 @@ async fn unlock_with_recovery(
 /// Reloads the active vault from disk (issue #49).
 ///
 /// Uses the existing derived keys in memory if salt and KDF are unchanged;
-/// otherwise uses `password` if credentials changed on disk.
+/// otherwise uses the password if credentials changed on disk. The frame
+/// always carries one secret; `hasPassword` says whether it is one, because
+/// an empty password is not the same as none.
 ///
 /// `keep_orphans` skips deleting unreferenced attachment blobs. The reload
 /// after a sync client replaced the file (issue #113) sets it: the client may
@@ -1567,12 +1574,24 @@ async fn unlock_with_recovery(
 #[tauri::command]
 async fn reload_vault(
     app: tauri::AppHandle,
-    password: Option<String>,
-    keyfile_path: Option<String>,
-    keep_orphans: Option<bool>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<VaultSummary, CmdError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Meta {
+        has_password: bool,
+        keyfile_path: Option<String>,
+        keep_orphans: bool,
+    }
+    let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 1)?;
+    let Meta {
+        has_password,
+        keyfile_path,
+        keep_orphans,
+    } = meta;
+    let secret = secrets.remove(0);
+    let password = has_password.then_some(secret);
     blocking(move || {
-        let password = password.map(Zeroizing::new);
         let digest = keyfile_path
             .as_deref()
             .map(|p| crypto::keyfile::digest_file(Path::new(p)).map_err(keyfile_error))
@@ -1580,7 +1599,7 @@ async fn reload_vault(
         let s = app
             .state::<VaultState>()
             .with_mut(|u| {
-                let pw_bytes = password.as_ref().map(|p| p.as_bytes());
+                let pw_bytes = password.as_ref().map(|p| p.as_slice());
                 u.vault.reload(&u.path, pw_bytes, digest.as_ref())?;
                 if pw_bytes.is_some() {
                     // Credentials changed on disk: the wrapped sub-keys are stale.
@@ -1591,7 +1610,7 @@ async fn reload_vault(
                 // rotated and may reference blobs the reloaded data does not
                 // (kept after a rekey, issue #325): leave gc to a later save.
                 let bak = vault::container::sibling(&u.path, "bak");
-                if !u.read_only && keep_orphans != Some(true) && !bak.exists() {
+                if !u.read_only && !keep_orphans && !bak.exists() {
                     vault::attachments::gc_orphans(&u.path, u.vault.data());
                 }
                 Ok(summary(&u.path, &u.vault, u.read_only))
@@ -2757,20 +2776,24 @@ fn totp_code(app: tauri::AppHandle, id: String) -> Result<totp::TotpCode, CmdErr
 enum BackupCredentialChoice {
     /// Same password / keyfile as the vault.
     SameAsVault,
-    /// Dedicated password and optional keyfile (fresh salt).
-    Dedicated {
-        password: vault::items::SecretInput,
-        keyfile_path: Option<String>,
-    },
+    /// Dedicated password (the frame's secret) and optional keyfile (fresh salt).
+    Dedicated { keyfile_path: Option<String> },
 }
 
 #[tauri::command]
 async fn export_backup(
     app: tauri::AppHandle,
-    path: String,
-    credentials: BackupCredentialChoice,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<usize, CmdError> {
     use vault::backup::{export_to, BackupCredentials};
+    #[derive(Deserialize)]
+    struct Meta {
+        path: String,
+        credentials: BackupCredentialChoice,
+    }
+    // One secret: the dedicated password, empty for `same_as_vault`.
+    let (Meta { path, credentials }, mut secrets) = parse_secret_frame::<Meta>(request.body(), 1)?;
+    let password = secrets.remove(0);
     blocking(move || {
         let path = PathBuf::from(path);
         if path.extension().and_then(|e| e.to_str()) != Some(vault::backup::EXTENSION) {
@@ -2787,8 +2810,8 @@ async fn export_backup(
                     let data = u.vault.data_with_embedded_attachments(&u.path)?;
                     Ok(export_to(&path, &u.vault, &data, BackupCredentials::SameAsVault)?)
                 }
-                BackupCredentialChoice::Dedicated { password, keyfile_path } => {
-                    let normalized = crypto::kdf::normalize_password(password.as_str().as_bytes()).map_err(VaultError::from)?;
+                BackupCredentialChoice::Dedicated { keyfile_path } => {
+                    let normalized = crypto::kdf::normalize_password(password.as_slice()).map_err(VaultError::from)?;
                     if normalized.chars().count() < MIN_PASSWORD_CHARS {
                         return Err(CmdError::new(
                             "WEAK_PASSWORD",
@@ -2800,7 +2823,7 @@ async fn export_backup(
                         .map(|p| crypto::keyfile::digest_file(Path::new(p)).map_err(keyfile_error))
                         .transpose()?;
                     let creds = BackupCredentials::Dedicated {
-                        password: password.as_str().as_bytes(),
+                        password: password.as_slice(),
                         keyfile: digest.as_ref(),
                         suite: u.vault.header().suite,
                         kdf: u.vault.header().kdf,
@@ -2836,7 +2859,7 @@ async fn inspect_backup(path: String) -> Result<BackupInfo, CmdError> {
 
 fn open_backup(
     path: &str,
-    password: &str,
+    password: &[u8],
     keyfile_path: Option<&str>,
 ) -> Result<vault::backup::Manifest, CmdError> {
     let digest = keyfile_path
@@ -2844,7 +2867,7 @@ fn open_backup(
         .transpose()?;
     Ok(vault::backup::open_file(
         Path::new(path),
-        password.as_bytes(),
+        password,
         digest.as_ref(),
     )?)
 }
@@ -2852,12 +2875,18 @@ fn open_backup(
 #[tauri::command]
 async fn preview_import(
     app: tauri::AppHandle,
-    path: String,
-    password: vault::items::SecretInput,
-    keyfile_path: Option<String>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<vault::backup::ImportPreview, CmdError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Meta {
+        path: String,
+        keyfile_path: Option<String>,
+    }
+    let (Meta { path, keyfile_path }, mut secrets) = parse_secret_frame::<Meta>(request.body(), 1)?;
+    let password = secrets.remove(0);
     blocking(move || {
-        let manifest = open_backup(&path, password.as_str(), keyfile_path.as_deref())?;
+        let manifest = open_backup(&path, password.as_slice(), keyfile_path.as_deref())?;
         read(&app, |d| Ok(vault::backup::preview(d, &manifest)))
     })
     .await
@@ -2866,14 +2895,25 @@ async fn preview_import(
 #[tauri::command]
 async fn apply_import(
     app: tauri::AppHandle,
-    path: String,
-    password: vault::items::SecretInput,
-    keyfile_path: Option<String>,
-    mode: vault::backup::ImportMode,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<usize, CmdError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Meta {
+        path: String,
+        keyfile_path: Option<String>,
+        mode: vault::backup::ImportMode,
+    }
+    let (meta, mut secrets) = parse_secret_frame::<Meta>(request.body(), 1)?;
+    let Meta {
+        path,
+        keyfile_path,
+        mode,
+    } = meta;
+    let password = secrets.remove(0);
     blocking(move || {
         // Decrypt (slow KDF) before taking the vault lock.
-        let mut manifest = open_backup(&path, password.as_str(), keyfile_path.as_deref())?;
+        let mut manifest = open_backup(&path, password.as_slice(), keyfile_path.as_deref())?;
         app.state::<VaultState>()
             .with_mut(|u| {
                 if u.read_only {
@@ -4528,6 +4568,33 @@ mod tests {
         // Too few secrets in the frame.
         let body = tauri::ipc::InvokeBody::Raw(frame("{}", &[b"x"]));
         assert!(parse_secret_frame::<M>(&body, 2).is_err());
+    }
+
+    /// Passwords reach commands only through a raw frame (issues #115, #252):
+    /// a `password` argument would arrive as an unwiped JSON string.
+    #[test]
+    fn no_command_takes_a_password_argument() {
+        let source = include_str!("lib.rs");
+        let code = source.split("\nmod tests {").next().unwrap();
+        let mut names = Vec::new();
+        for command in code.split("\n#[tauri::command").skip(1) {
+            let signature = command.split('{').next().unwrap();
+            assert!(!signature.contains("password:"), "{signature}");
+            names.push(signature);
+        }
+        for name in [
+            "recover_vault_from_backup",
+            "reload_vault",
+            "export_backup",
+            "preview_import",
+            "apply_import",
+        ] {
+            let signature = names
+                .iter()
+                .find(|s| s.contains(&format!("fn {name}(")))
+                .unwrap();
+            assert!(signature.contains("tauri::ipc::Request<"), "{name}");
+        }
     }
 
     #[test]
