@@ -4570,6 +4570,33 @@ mod tests {
         assert!(parse_secret_frame::<M>(&body, 2).is_err());
     }
 
+    /// Passwords reach commands only through a raw frame (issues #115, #252):
+    /// a `password` argument would arrive as an unwiped JSON string.
+    #[test]
+    fn no_command_takes_a_password_argument() {
+        let source = include_str!("lib.rs");
+        let code = source.split("\nmod tests {").next().unwrap();
+        let mut names = Vec::new();
+        for command in code.split("\n#[tauri::command").skip(1) {
+            let signature = command.split('{').next().unwrap();
+            assert!(!signature.contains("password:"), "{signature}");
+            names.push(signature);
+        }
+        for name in [
+            "recover_vault_from_backup",
+            "reload_vault",
+            "export_backup",
+            "preview_import",
+            "apply_import",
+        ] {
+            let signature = names
+                .iter()
+                .find(|s| s.contains(&format!("fn {name}(")))
+                .unwrap();
+            assert!(signature.contains("tauri::ipc::Request<"), "{name}");
+        }
+    }
+
     #[test]
     fn sync_folder_detection() {
         assert!(path_in_sync_folder(Path::new(
