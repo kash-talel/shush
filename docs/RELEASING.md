@@ -63,6 +63,15 @@ installer size and sha256 from the signed `release.json`; the bundle has no sepa
 signature). A bundle older than its freshness window is refused as stale: repack with a newer
 `freshness.json`. Code: `src-tauri/src/update/bundle.rs`.
 
+### `vault_format` in `release.json`
+
+`make-release-json.ps1` copies `FORMAT_VERSION` from `src-tauri/src/vault/container.rs` of the tagged
+source, and `release.yml` refuses to sign a `release.json` without it. An app whose own format is
+older warns before updating. Releases up to and including 0.3.0 were published without the field, so
+updating to one of them never warns. That matters for 0.3.0, which introduced format 4 (0.2.0 and
+older cannot open a v4 vault). Published releases are immutable and stay that way; a 0.2.0 app gets
+the warning from the first later release.
+
 ## Yank and roll forward
 
 Never edit a published release. To pull a bad version: add it (one per line) to
