@@ -1,204 +1,227 @@
 <p align="center">
-  <a href="https://kash-talel.github.io/shush/"><img src=".github/logo.png" alt="shush: a crystal jewel case holding a crimson embroidered disc" width="200" height="200"></a>
+  <a href="https://kash-talel.github.io/shush/"><img src=".github/logo.png" alt="shush logo: a red disc in a clear jewel case" width="160" height="160"></a>
 </p>
 
 <h1 align="center">shush</h1>
 
 <p align="center">
-  Offline password manager and 2FA authenticator for Windows.<br>
-  One encrypted file on your disk. No account, no cloud, no telemetry.
+  An offline password manager and 2FA authenticator for Windows.
 </p>
 
 <p align="center">
-  <a href="https://github.com/kash-talel/shush/actions/workflows/ci.yml"><img src="https://github.com/kash-talel/shush/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/status-alpha-e11d48" alt="status: alpha">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c084fc" alt="MIT"></a>
+  <a href="https://github.com/kash-talel/shush/actions/workflows/ci.yml"><img src="https://github.com/kash-talel/shush/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/kash-talel/shush/releases/latest"><img src="https://img.shields.io/github/v/release/kash-talel/shush?color=c084fc" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/status-alpha-e11d48" alt="Status: alpha">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c084fc" alt="License: MIT"></a>
 </p>
 
 <p align="center">
   <a href="https://kash-talel.github.io/shush/">Website</a> ·
-  <a href="docs/README.md">Docs</a> ·
-  <a href="docs/spec/security-model.md">Security model</a> ·
+  <a href="docs/README.md">User guide</a> ·
+  <a href="docs/spec/security-model.md">Security design</a> ·
   <a href="docs/FORMAT.md">File format</a> ·
-  <a href="docs/ROADMAP.md">Roadmap</a>
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
----
+shush stores logins, notes, 2FA secrets and file attachments in an encrypted vault on your own disk.
+There is no account, no cloud service and no telemetry, and network access is off until you turn it on.
 
-shush keeps logins, secure notes, 2FA secrets and file attachments in a single vault file that
-only your master password (and optional keyfile) can open. It is built with Tauri v2: a Rust core
-holds every secret, and a Svelte 5 window shows only what you ask to see.
+![The main window with a login open, showing its username, hidden password and one-time code](.github/screenshots/main.png)
 
 > [!WARNING]
-> Alpha. The vault format is stable and tested, but there is no signed release yet and the browser
-> extension is not built. Keep an encrypted backup.
+> shush is alpha software. It has not had an independent security audit, and the installer is not
+> code-signed yet. Keep an encrypted backup of anything you store in it.
+
+## Features
+
+**Everyday use**
+
+- Logins, secure notes, folders, tags, favorites and password history
+- 2FA codes (TOTP, including Steam Guard), computed without showing the secret in the window
+- Quick search from any app with `Ctrl+Alt+Space`
+- Password generator
+- Encrypted attachments, up to 10 MB each
+- Several vaults, stored wherever you like, including a USB drive
+
+**Unlocking and recovery**
+
+- Master password, with an optional keyfile as a second factor
+- Windows Hello to reopen a vault for up to 8 hours after a password unlock
+- Optional recovery code that replaces a lost keyfile (the master password is still required)
+- Optional duress password that opens a separate decoy vault in the same file
+
+**Moving data**
+
+- Encrypted backups, with a preview before anything is merged or restored
+- CSV import from Chrome, Edge, Brave, Firefox, Bitwarden, 1Password, KeePass and KeePassXC
+
+| Lock screen | Quick search |
+|---|---|
+| ![The locked vault, shown as a disc in a jewel case](.github/screenshots/lock.png) | ![Quick search listing logins that match the typed text](.github/screenshots/quick-search.png) |
+
+### In progress
+
+| Feature | Status |
+|---|---|
+| Browser extension | Works, but is not in the browser stores yet ([#160](https://github.com/kash-talel/shush/issues/160)). See [Browser extension](#browser-extension). |
+| Sync over the local network | Two devices can be paired. Vault data is not transferred yet. |
+| Code signing | Planned ([#165](https://github.com/kash-talel/shush/issues/165)). |
 
 ## Install
 
-Download `shush_x64-setup.exe` from the [latest release](https://github.com/kash-talel/shush/releases/latest)
-and run it. It installs for your user only (no admin), offers a desktop shortcut, and can start
-shush when it finishes. The installer is not code-signed yet, so Windows may warn about it: see
-[Verify your download](#verify-your-download) first. The `.msi` is for managed deployment.
+Requires 64-bit Windows 10 or 11.
 
-Your vault lives in `%APPDATA%\com.shush.vault` and survives uninstalling. The uninstaller's
-*Delete the application data* box erases it only after a second confirmation.
+1. Download `shush_x64-setup.exe` from the [latest release](https://github.com/kash-talel/shush/releases/latest).
+2. [Verify the download](#verify-your-download).
+3. Run it. It installs for your Windows user only and does not need administrator rights.
 
-Already running a `shush.exe` you built or copied by hand? Quit it, run the installer, then delete
-the old copy and any shortcut to it. The installed app reads the same vault, so nothing moves.
-The `.exe` installs per user in `%LOCALAPPDATA%\shush`. The `.msi` installs per machine in
-Program Files and asks for admin. Use one or the other, not both.
+Because the installer is not code-signed, Windows may show *Windows protected your PC*. If the
+download passed verification, choose **More info**, then **Run anyway**.
 
-Releases are cut by merging the release PR that release-please keeps open and approving the
-`release` deployment; no tag is pushed by hand. See [docs/RELEASING.md](docs/RELEASING.md).
+An `.msi` that installs for all users is also available for managed deployment. Use one or the
+other, not both.
 
-## Verify your download
+On first launch, shush helps you create a vault and import passwords from your browser. The default
+vault is stored in `%APPDATA%\com.shush.vault` and is kept when you uninstall, unless you choose to
+delete it.
 
-1. Download only from the [GitHub release page](https://github.com/kash-talel/shush/releases/latest)
-   (the site's download links point to it). Save `SHA256SUMS.txt` from the same release next to
-   the installer.
-2. In PowerShell, in that folder, compare the file's SHA-256 hash with its line in
-   `SHA256SUMS.txt`. This must print `True`:
-   ```powershell
-   $f = 'shush_x64-setup.exe'   # or the exact name of the file you downloaded (.msi, versioned .exe)
-   $sum = (Select-String "  $([regex]::Escape($f))$" .\SHA256SUMS.txt).Line.Split(' ')[0]
-   (Get-FileHash .\$f -Algorithm SHA256).Hash -eq $sum
-   ```
-3. Recommended, if you have the [GitHub CLI](https://cli.github.com): check that the file is part
-   of the published release and was built by shush's release workflow (use the release's tag,
-   for example `v0.1.2`, and the file name from step 2). Each command must report success:
-   ```powershell
-   gh release verify-asset <tag> .\shush_x64-setup.exe -R kash-talel/shush
-   gh attestation verify .\shush_x64-setup.exe -R kash-talel/shush --signer-workflow kash-talel/shush/.github/workflows/release.yml
-   ```
+> [!IMPORTANT]
+> Nobody can reset your master password. If you forget it, the vault cannot be opened.
 
-The checksum catches a corrupted download, or a file swapped by a mirror or a man in the middle.
-It does **not** protect against a compromised GitHub release, because `SHA256SUMS.txt` sits next
-to the installer and would be swapped with it. Step 3 narrows that gap: releases are immutable
-once published, and the attestation proves the file came out of shush's own release workflow on
-GitHub rather than being uploaded by hand.
+### Verify your download
 
-**About the SmartScreen warning.** shush is open source and not yet code-signed, so Windows has no
-publisher reputation for it and may show *Windows protected your PC*. Choose **More info → Run
-anyway** only after the checks above pass.
+Save `SHA256SUMS.txt` from the same release next to the installer, then run this in PowerShell from
+that folder. It must print `True`:
+
+```powershell
+$f = 'shush_x64-setup.exe'   # the exact name of the file you downloaded
+$sum = (Select-String "  $([regex]::Escape($f))$" .\SHA256SUMS.txt).Line.Split(' ')[0]
+(Get-FileHash .\$f -Algorithm SHA256).Hash -eq $sum
+```
+
+This detects a damaged or swapped download, but not a compromised release page, because the checksum
+file is published in the same place. To also confirm that the file was built by this repository's
+release workflow, use the [GitHub CLI](https://cli.github.com), replacing `<tag>` with the release
+tag (for example `v0.3.0`):
+
+```powershell
+gh release verify-asset <tag> .\shush_x64-setup.exe -R kash-talel/shush
+gh attestation verify .\shush_x64-setup.exe -R kash-talel/shush --signer-workflow kash-talel/shush/.github/workflows/release.yml
+```
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Alt+Space` | Open Quick search from any app |
+| `Ctrl+N` | New login |
+| `Ctrl+F` | Search the vault |
+| `Ctrl+L` | Lock |
+| `Ctrl+Shift+L` | Lock and end the Windows Hello session |
+
+In Quick search:
+
+| Shortcut | Action |
+|---|---|
+| `Enter` | Copy the password |
+| `Ctrl+Enter` | Copy the username |
+| `Alt+Enter` | Copy the 2FA code |
+| `Ctrl+Shift+Enter` | Fill the login in a paired browser |
+| `Esc` | Close |
+
+Closing the main window keeps shush running in the tray.
+
+## Browser extension
+
+The extension fills logins on sites whose address matches the one saved in the vault, and can offer
+to save new ones. It talks only to the shush app on the same computer. Every new login waits for your
+approval in shush.
+
+Until it is published, you can load it in developer mode. It has been tested end to end in Edge.
+
+1. Clone or download this repository.
+2. In Edge or Chrome, open the extensions page, turn on **Developer mode**, choose **Load unpacked**
+   and select the `extension` folder.
+3. In shush, open **Backup & import**. Under **Pair browser**, allow browsers to talk to shush and
+   choose **Show pairing code**.
+4. Click the shush icon in the browser toolbar and enter the code within two minutes.
+
+## Security model
+
+The Rust core does all encryption and file access. The window is treated as untrusted: it receives a
+saved password only when you reveal it, and it never receives a saved 2FA secret.
+
+| Area | Design |
+|---|---|
+| Key derivation | Argon2id with 64 MiB of memory, 3 passes and 4 lanes by default, and a random salt per vault |
+| Encryption | AES-256-GCM by default, or XChaCha20-Poly1305 |
+| Tampering | Changes to the header or to your encrypted data are detected, and the file is refused |
+| Saving | Each save is written to a new file and checked before it replaces the old one, which is kept as `.bak` |
+| Locking | Locks on `Win+L`, sign-out, remote disconnect, sleep, display off and 15 minutes without input, and wipes the keys from memory |
+| Clipboard | Copied secrets stay out of Windows clipboard history and cloud clipboard, and are cleared after 30 seconds |
+| Screen capture | shush windows are excluded from screenshots and recordings |
+| Network | Off by default. If you turn it on, shush can check for signed updates and pair devices on your local network |
+
+### What shush does not protect against
+
+- **Malware running under your Windows account.** It can record your master password or read an
+  unlocked vault.
+- **Traces in memory.** Passwords you type or reveal pass through the WebView2 browser engine, which
+  shush cannot wipe. Hibernation files may also hold data from an unlocked session.
+- **Old copies.** After you change your master password, earlier backups still open with the old one.
+- **Limits of the duress password.** Someone who compares several older copies of the vault file may
+  be able to tell that a second vault exists.
+
+The [security design](docs/spec/security-model.md) and [file format](docs/FORMAT.md) documents cover
+the details. To report a vulnerability, follow the [security policy](SECURITY.md) and do not open a
+public issue.
 
 ## Build from source
 
-Windows 10/11, [Rust stable](https://rustup.rs) (1.80+), [Node.js 22](https://nodejs.org), WebView2
-(preinstalled on Windows 11).
+You need Windows 10 or 11, [Rust](https://rustup.rs) 1.90 or later, [Node.js](https://nodejs.org) 22
+and WebView2, which is included in Windows 11.
 
 ```powershell
-git clone https://github.com/kash-talel/shush; cd shush
+git clone https://github.com/kash-talel/shush
+cd shush
 npm ci --prefix src
 npx --prefix src tauri dev
 ```
 
-First launch creates a vault, then offers to import a CSV export from your browser or old password
-manager. To build a standalone binary instead:
+To build the app without an installer:
 
 ```powershell
-npx --prefix src tauri build --no-bundle      # src-tauri\target\release\shush.exe
+npx --prefix src tauri build --no-bundle
 ```
 
-> [!TIP]
-> GNU toolchain builds need `WebView2Loader.dll` (in `src-tauri\target\release\`) next to
-> `shush.exe`. MSVC builds link it statically.
+The result is `src-tauri\target\release\shush.exe`. If you build with the GNU toolchain, keep
+`WebView2Loader.dll` from the same folder next to it.
 
-## Keys
-
-| Shortcut | Where | Does |
-|---|---|---|
-| `Ctrl+Alt+Space` | anywhere in Windows | Open Quick search |
-| `Enter` | Quick search | Copy password, close |
-| `Ctrl+Enter` | Quick search | Copy username |
-| `Alt+Enter` | Quick search | Copy the current 2FA code |
-| `Esc` | Quick search | Close |
-| `Ctrl+N` | main window | New login |
-| `Ctrl+F` | main window | Search the vault |
-| `Ctrl+L` | main window | Lock and wipe keys |
-
-Closing the main window hides it to the tray; auto-lock keeps running.
-
-## Cryptography
-
-```
-password ──NFC──┐
-                ├─► Argon2id v1.3 ─► master key ─► HKDF-SHA256 ─┬─► vault key ──────► vault.shush
-keyfile ─SHA-256┘   64 MiB · t=3 · p=4                          ├─► canary key ─────► 33-byte canary
-                    32-byte salt per vault                       └─► attachment key ─► vault.shush.d/*.blob
-```
-
-| Stage | Construction |
-|---|---|
-| Key derivation | Argon2id v1.3 (RFC 9106), 64 MiB, 3 passes, 4 lanes, 32-byte salt. Header parameters are bounds-checked before hashing, so a tampered file cannot demand unbounded memory. |
-| Second factor | Optional keyfile: its SHA-256 is Argon2id's secret input `K`, not concatenated to the password. |
-| Encryption | AEAD: AES-256-GCM (default) or XChaCha20-Poly1305, chosen per vault. Fresh random nonce on every write. |
-| Authentication | The whole header is associated data. The canary separates "wrong password" from "file was modified". |
-| Size hiding | Payloads are PADMÉ-padded. |
-| Writes | Temp file → fsync → read back and decrypt → keep `.bak` → atomic rename. |
-| Memory | Key material lives in `zeroize` types and is wiped on lock. |
-
-Primitives are pinned by known-answer vectors computed outside Rust (Node `crypto`, hash-wasm
-Argon2, `@noble/ciphers`) and by single-bit tamper tests.
-
-## Threat model
-
-**Defended**
-
-- Offline guessing against a stolen vault file or backup: memory-hard KDF, optional keyfile.
-- Tampering with the vault, a backup or an attachment: every byte is authenticated; a modified file
-  is refused, never partially loaded.
-- A malicious page in the UI: the CSP allows connections only to the Rust core; the UI never
-  receives the vault or a TOTP secret, and receives a password only when you reveal it.
-- Spoofed window titles: they can pre-select a Quick search result but never trigger typing.
-  Auto-type will only target origins verified by the browser extension (phase 7b).
-
-**Not defended**
-
-- Malware running as your user while the vault is unlocked.
-- Revealed or typed passwords live as JavaScript strings in WebView2 and cannot be wiped ([#6](https://github.com/kash-talel/shush/issues/6)).
-- Hibernation files and the pagefile may hold pages from an unlocked session ([#6](https://github.com/kash-talel/shush/issues/6)).
-- Binaries are not code-signed yet.
-
-## Windows hardening
-
-| Event | shush |
-|---|---|
-| Win+L, sign-out, RDP disconnect | Locks and wipes keys |
-| Sleep, display off (lid close) | Locks |
-| Idle (15 min default) | Locks |
-| Copy a secret | Excluded from Win+V history and Cloud Clipboard; cleared after 30 s if the clipboard still holds it |
-| Screen capture | Windows are excluded from screenshots and recordings |
-| Second launch | Focuses the running instance; one process owns the vault |
-
-## Layout
+### Project layout
 
 | Path | Contents |
 |---|---|
-| `src-tauri/src/crypto/` | KDF, keyfiles, AEAD envelope and canary, HKDF schedule, password generator |
-| `src-tauri/src/vault/` | Container format, crash-safe writer, items, folders, attachments, backups, CSV import |
-| `src-tauri/src/os/` | Clipboard, session/power/idle auto-lock, browser detection, active-window context |
-| `src-tauri/src/totp/` | RFC 6238 TOTP, Base32 and `otpauth://` |
-| `src-tauri/src/lib.rs` | Tauri commands: the only bridge between UI and core |
-| `src/` | Svelte 5 + Tailwind v4 UI: main window and Quick search window |
-| `docs/` | Specs, file format, roadmap, end-to-end test harness |
-| `site/` | Landing page (GitHub Pages) |
-
-## Status
-
-Phases 1–7a are merged: crypto engine, vault container, dashboard with TOTP and generator, folders,
-attachments, auto-lock and tray, Quick search, encrypted backups, CSV import, first-run onboarding.
-
-Next: **7b**, a native messaging host and browser extension paired with a one-time code, then
-extension-verified auto-type. After that, **8**: deniable duress vault, on-demand PAKE LAN sync and
-air-gapped mode. Plan and acceptance criteria: [`docs/ROADMAP.md`](docs/ROADMAP.md).
+| `src-tauri/` | Rust core: encryption, vault, Windows integration, updates, sync and the browser bridge |
+| `src/` | User interface, built with Svelte 5 and Tailwind CSS 4 |
+| `extension/` | Browser extension |
+| `docs/` | User guide, specifications, roadmap and end-to-end tests |
+| `site/` | Website |
 
 ## Contributing
 
-CI requires `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --lib`,
-`npm run --prefix src check` and the frontend build. UI changes are verified end to end over the
-Chrome DevTools Protocol: see [`docs/testing/`](docs/testing/README.md).
+Bug reports and pull requests are welcome. Pull request titles follow
+[Conventional Commits](https://www.conventionalcommits.org). Run these checks first, since CI
+requires them:
 
-Report vulnerabilities privately: [`SECURITY.md`](SECURITY.md).
+```powershell
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+npm run --prefix src check
+npm run --prefix src build
+```
+
+Interface changes are also tested against the running app. See the [testing guide](docs/testing/README.md).
 
 ## License
 
