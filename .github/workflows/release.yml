@@ -248,6 +248,10 @@ jobs:
             -Url "https://github.com/${{ github.repository }}/releases/download/$($env:TAG)/$exeName" `
             -NotesUrl "https://github.com/${{ github.repository }}/releases/tag/$($env:TAG)" `
             -Out release-assets/release.json
+          # Without vault_format no client can warn about a vault format change (#363): check the
+          # file that is about to be signed, and fail the release rather than publish without it.
+          $vf = (Get-Content release-assets/release.json -Raw | ConvertFrom-Json).vault_format
+          if ($vf -isnot [ValueType] -or $vf -lt 1) { throw "release.json has no valid vault_format ('$vf')" }
           ./.github/scripts/sign-file.ps1 release-assets/release.json
           # Checksums last, over everything that will be uploaded.
           Push-Location release-assets

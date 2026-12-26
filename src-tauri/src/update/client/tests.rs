@@ -488,3 +488,37 @@ fn fetch_failure_is_unsettled_and_checks_never_overlap() {
     drop(held);
     assert!(st.running.try_lock().is_ok());
 }
+
+/// The release pipeline, not only the client, must carry `vault_format` (#363): run the real
+/// script and read its output as the client would.
+#[cfg(windows)]
+#[test]
+fn release_json_script_emits_this_builds_vault_format() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("setup.exe"), b"installer").unwrap();
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.github/scripts/make-release-json.ps1");
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .args(["-Version", "9.9.9", "-Channel", "stable"])
+        .args(["-Installer", "setup.exe", "-Out", "release.json"])
+        .args(["-Url", "https://example.invalid/setup.exe"])
+        .args(["-NotesUrl", "https://example.invalid/notes"])
+        // Inherited from a `pwsh` parent (CI), it breaks Windows PowerShell's built-in modules.
+        .env_remove("PSModulePath")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bytes = std::fs::read(dir.path().join("release.json")).unwrap();
+    let release: super::super::ReleaseManifest = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        release.vault_format,
+        Some(u32::from(crate::vault::container::FORMAT_VERSION))
+    );
+}
