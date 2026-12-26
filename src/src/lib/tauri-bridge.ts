@@ -208,7 +208,11 @@ export const unlockWithRecovery = (password: string, recoveryCode: string, vault
 /** Reloads the active vault from disk without locking (issue #49).
  *  `keepOrphans` keeps unreferenced attachment files (reload after a sync, issue #113). */
 export const reloadVault = (password?: string, keyfilePath?: string, keepOrphans = false) =>
-  invoke<VaultSummary>("reload_vault", { password: password ?? null, keyfilePath: keyfilePath ?? null, keepOrphans });
+  invokeWithSecrets<VaultSummary>(
+    "reload_vault",
+    { hasPassword: password !== undefined, keyfilePath: keyfilePath ?? null, keepOrphans },
+    [password ?? ""],
+  );
 
 // ---- Vault list (switch / add / delete) -------------------------------------
 
@@ -260,7 +264,7 @@ export const setHideVaultNames = (hide: boolean) =>
 export const deleteVault = (id: string, password: string, keyfilePath: string | null, confirmName: string) =>
   invokeWithSecrets<void>("delete_vault", { id, keyfilePath, confirmName }, [password]);
 export const recoverVaultFromBackup = (id: string, password: string, keyfilePath: string | null) =>
-  invoke<void>("recover_vault_from_backup", { id, password, keyfilePath });
+  invokeWithSecrets<void>("recover_vault_from_backup", { id, keyfilePath }, [password]);
 export const showInExplorer = (id: string) => invoke<void>("show_in_explorer", { id });
 export const lock = () => invoke<void>("lock");
 /** Locks and wipes the Windows Hello session: the next unlock needs the password. */
@@ -460,13 +464,19 @@ export interface ImportPreview {
 
 export type ImportMode = "merge" | "replace";
 
-export const exportBackup = (path: string, credentials: BackupCredentials) =>
-  invoke<number>("export_backup", { path, credentials });
+export const exportBackup = (path: string, credentials: BackupCredentials) => {
+  // The dedicated password travels as the frame's secret, never in the JSON metadata.
+  if (credentials.mode === "same_as_vault") {
+    return invokeWithSecrets<number>("export_backup", { path, credentials }, [""]);
+  }
+  const { password, ...rest } = credentials;
+  return invokeWithSecrets<number>("export_backup", { path, credentials: rest }, [password]);
+};
 export const inspectBackup = (path: string) => invoke<BackupInfo>("inspect_backup", { path });
 export const previewImport = (path: string, password: string, keyfilePath: string | null) =>
-  invoke<ImportPreview>("preview_import", { path, password, keyfilePath });
+  invokeWithSecrets<ImportPreview>("preview_import", { path, keyfilePath }, [password]);
 export const applyImport = (path: string, password: string, keyfilePath: string | null, mode: ImportMode) =>
-  invoke<number>("apply_import", { path, password, keyfilePath, mode });
+  invokeWithSecrets<number>("apply_import", { path, keyfilePath, mode }, [password]);
 
 // ---- CSV migration (Phase 6b) -------------------------------------------------
 
