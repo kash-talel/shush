@@ -49,7 +49,7 @@ check "duplicate name is flagged" "$body.includes('Another vault already has thi
 $D fill "dialog input[maxlength]" "Work" >/dev/null
 $D click "[aria-label=Teal]" >/dev/null
 $D click "text:Choose a folder and file name" >/dev/null; sleep 2
-$DLG -Title "Where to save the new vault" -Path "$WIN\\usb\\work" >/dev/null
+$DLG -Title "Where to save the new vault" -Path "$WIN\\usb\\work" >/dev/null || bad "Save dialog for the new vault"
 waitfor "$body.includes('work.shush')"
 $D shot shots/01-new-vault-dialog.png >/dev/null
 $D click "text:SET PASSWORD" >/dev/null
@@ -89,7 +89,7 @@ echo "--- open an existing vault file"
 cp usb/work.shush usb/copy.shush
 $D click "text:Open vault file" >/dev/null; waitfor "document.querySelector('dialog[open]')"
 $D click "text:Choose a .shush file" >/dev/null; sleep 2
-$DLG -Title "Open a shush vault" -Path "$WIN\\usb\\copy.shush" >/dev/null
+$DLG -Title "Open a shush vault" -Path "$WIN\\usb\\copy.shush" >/dev/null || bad "Open dialog for the existing vault"
 waitfor "document.querySelector('dialog input[maxlength]')?.value === 'copy'"
 check "name defaults to the file name" "document.querySelector('dialog input[maxlength]').value === 'copy'"
 $D click "text:ADD VAULT" >/dev/null

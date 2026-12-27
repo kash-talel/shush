@@ -12,7 +12,7 @@ so tests cannot type into, click on or steal focus from whatever else is running
 | File | Purpose |
 |---|---|
 | `phase*/cdp.mjs` | Dependency-free CDP driver (Node 22 built-in `WebSocket`): `eval`, `fill`, `click`, `wait`, `shot`. `CDP_WINDOW=spotlight` targets the Quick search window. |
-| `phase*/dialog.ps1` | Fills native Open/Save dialogs with window messages (`WM_SETTEXT` + `BM_CLICK`); needs no keyboard focus. |
+| `phase*/dialog.ps1` | Fills native Open/Save dialogs with window messages (`WM_SETTEXT` + a posted `WM_COMMAND`); needs no keyboard focus. |
 | `phase*/win.ps1` | Win32 probes: display affinity, window visibility, posting session-lock messages, hotkey ownership. |
 | `phase*/e2e-*.sh` | One script per phase; prints `PASS`/`FAIL` lines and a summary. |
 
