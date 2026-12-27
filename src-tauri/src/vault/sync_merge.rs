@@ -75,6 +75,7 @@ pub fn merge_peer(local: &mut VaultData, peer: &VaultData, now_ms: u64) -> Merge
     // Keep the peer's deleted-login keys, so the digests in merged tombstones
     // match here too (issues #138, #256).
     local.adopt_identity_keys(peer);
+    let peer_has_key = peer.has_identity_key();
     // Tombstones first, so item decisions see the unioned set.
     for t in &peer.tombstones {
         if !plausible(&t.hlc) {
@@ -84,8 +85,9 @@ pub fn merge_peer(local: &mut VaultData, peer: &VaultData, now_ms: u64) -> Merge
             });
             continue;
         }
-        // Our own digest of a login this tombstone removes: the peer's may be
-        // missing (older build).
+        // Our own digest of a login this tombstone removes, for when the peer
+        // sent none we can match (older build). Otherwise the peer's wins: it
+        // is of the login as it was when deleted, our copy may be outdated.
         let mut own = None;
         if let Some(i) = local.items.iter().position(|i| id_of(i) == t.id) {
             if newer(base(&local.items[i]).hlc.as_ref(), t.hlc.as_ref()) {
@@ -100,16 +102,18 @@ pub fn merge_peer(local: &mut VaultData, peer: &VaultData, now_ms: u64) -> Merge
             r.deleted += 1;
         }
         let mut incoming = t.clone();
-        incoming.identity = own.or(incoming.identity);
+        incoming.identity = incoming.identity.filter(|_| peer_has_key).or(own);
         match local.tombstones.iter_mut().find(|l| l.id == t.id) {
             None => local.tombstones.push(incoming),
             Some(l) => {
-                // A digest we already hold is never dropped or swapped.
-                let identity = l.identity.take().or_else(|| incoming.identity.clone());
+                // The newer deletion's digest wins; a missing one never
+                // replaces one we hold.
                 if newer(t.hlc.as_ref(), l.hlc.as_ref()) {
+                    incoming.identity = incoming.identity.or(l.identity.take());
                     *l = incoming;
+                } else if l.identity.is_none() {
+                    l.identity = incoming.identity;
                 }
-                l.identity = identity;
             }
         }
     }
@@ -360,6 +364,62 @@ mod tests {
         b.tombstones[0].hlc = Some(b.next_hlc());
         merge_peer(&mut a, &b, hlc::now_ms());
         assert!(a.is_login_deleted(&host, &user));
+    }
+
+    #[test]
+    fn peer_digest_of_the_login_as_deleted_wins() {
+        let (mut a, mut b, id) = pair();
+        let rename = |v: &mut VaultData, url: &str| {
+            tick();
+            let mut d = draft("Site", "pw-a");
+            d.url = url.into();
+            v.update_item(&id, &d).unwrap();
+        };
+        // Both have their own key; the peer renames the login, then deletes it.
+        for v in [&mut a, &mut b] {
+            let x = v
+                .create_item(ItemKind::Login, &draft("Other", "x"))
+                .unwrap();
+            v.delete_item(&x).unwrap();
+        }
+        assert_ne!(a.identity_key, b.identity_key);
+        let deleted_item = b.items[0].clone();
+        rename(&mut b, "https://new.io");
+        b.delete_item(&id).unwrap();
+        merge_peer(&mut a, &b, hlc::now_ms());
+        assert!(a.is_login_deleted("new.io", "u"));
+        // Deleted again under another URL: the newer tombstone's digest wins.
+        b.tombstones.retain(|t| t.id != id);
+        b.items.push(deleted_item);
+        rename(&mut b, "https://newer.io");
+        b.delete_item(&id).unwrap();
+        merge_peer(&mut a, &b, hlc::now_ms());
+        assert!(a.is_login_deleted("newer.io", "u"));
+    }
+
+    #[test]
+    fn foreign_key_cap_keeps_the_peers_own_key() {
+        use crate::vault::items::MAX_FOREIGN_IDENTITY_KEYS as MAX;
+        let key = |n: usize| format!("{n:064x}");
+        let mut a = VaultData::new();
+        a.identity_key = key(1);
+        let mut b = VaultData::new();
+        b.identity_key = key(2);
+        b.foreign_identity_keys = (100..100 + MAX).map(key).collect();
+        a.adopt_identity_keys(&b);
+        assert_eq!(a.foreign_identity_keys.len(), MAX);
+        assert_eq!(a.foreign_identity_keys.last(), Some(&key(2)));
+        // A full list: second-hand keys push nothing out, and a repeat is stable.
+        let before = a.foreign_identity_keys.clone();
+        b.foreign_identity_keys = (200..200 + MAX).map(key).collect();
+        a.adopt_identity_keys(&b);
+        assert_eq!(a.foreign_identity_keys, before);
+        // A new peer's own key replaces the oldest only.
+        let mut c = VaultData::new();
+        c.identity_key = key(3);
+        a.adopt_identity_keys(&c);
+        assert_eq!(a.foreign_identity_keys[..MAX - 1], before[1..]);
+        assert_eq!(a.foreign_identity_keys[MAX - 1], key(3));
     }
 
     #[test]

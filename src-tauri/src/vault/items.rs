@@ -29,8 +29,8 @@ pub const MAX_HISTORY: usize = 50;
 pub const TOMBSTONE_TTL_DAYS: u64 = 365;
 /// Most tombstones kept; the oldest are dropped first (bounded payload).
 pub const MAX_TOMBSTONES: usize = 10_000;
-/// Cap on [`VaultData::foreign_identity_keys`]; the oldest is dropped first.
-const MAX_FOREIGN_IDENTITY_KEYS: usize = 16;
+/// Cap on [`VaultData::foreign_identity_keys`]; see `adopt_identity_keys`.
+pub(super) const MAX_FOREIGN_IDENTITY_KEYS: usize = 16;
 
 /// Item type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -618,24 +618,46 @@ impl VaultData {
     /// sync peer), so the deleted-login digests in tombstones copied from it
     /// still match (issues #138, #256). A vault with no key of its own takes
     /// the other's; otherwise its own stays and the other's are kept beside it.
+    ///
+    /// The other vault's own key always gets a place, as the newest. Keys it
+    /// only learnt elsewhere fill free places and never push out a held one.
     pub fn adopt_identity_keys(&mut self, other: &VaultData) {
-        for key in std::iter::once(&other.identity_key).chain(&other.foreign_identity_keys) {
-            if key_from_hex(key).is_none()
-                || *key == self.identity_key
-                || self.foreign_identity_keys.contains(key)
-            {
-                continue;
-            }
+        let direct = &other.identity_key;
+        if key_from_hex(direct).is_some() && *direct != self.identity_key {
             if key_from_hex(&self.identity_key).is_none() {
                 self.identity_key.zeroize();
-                self.identity_key = key.clone();
-                continue;
+                self.identity_key = direct.clone();
+            } else {
+                let keys = &mut self.foreign_identity_keys;
+                if let Some(i) = keys.iter().position(|k| k == direct) {
+                    keys.remove(i).zeroize();
+                }
+                while keys.len() >= MAX_FOREIGN_IDENTITY_KEYS {
+                    keys.remove(0).zeroize();
+                }
+                keys.push(direct.clone());
             }
-            if self.foreign_identity_keys.len() >= MAX_FOREIGN_IDENTITY_KEYS {
-                self.foreign_identity_keys.remove(0).zeroize();
-            }
-            self.foreign_identity_keys.push(key.clone());
         }
+        // Newest first, each put at the front: the first to be evicted later.
+        for key in other.foreign_identity_keys.iter().rev() {
+            if self.foreign_identity_keys.len() >= MAX_FOREIGN_IDENTITY_KEYS {
+                break;
+            }
+            if key_from_hex(key).is_some()
+                && *key != self.identity_key
+                && !self.foreign_identity_keys.contains(key)
+            {
+                self.foreign_identity_keys.insert(0, key.clone());
+            }
+        }
+    }
+
+    /// Whether this vault holds any usable identity key, so that the digests
+    /// in its tombstones can be matched by a vault that adopts its keys.
+    pub(super) fn has_identity_key(&self) -> bool {
+        std::iter::once(&self.identity_key)
+            .chain(&self.foreign_identity_keys)
+            .any(|k| key_from_hex(k).is_some())
     }
 
     /// Whether a login with this canonical host and username was deleted

@@ -177,7 +177,7 @@ export interface VaultData {
   settings: VaultSettings;
   tombstones?: Tombstone[]; // deleted item ids (issue #19); omitted when empty
   identity_key?: string; // random 32-byte key, hex, for Tombstone.identity (issue #138); created at the first login deletion
-  foreign_identity_keys?: string[]; // other vaults' identity_key values, from Replace restores and sync peers (issue #256); newest 16
+  foreign_identity_keys?: string[]; // other vaults' identity_key values, from Replace restores and sync peers (issue #256); at most 16
 }
 
 // Left by a deleted item so no merge resurrects it. No item contents.
@@ -190,7 +190,8 @@ export interface Tombstone {
   // Lets a CSV import skip a login the user deleted. A Replace restore or a sync peer also
   // brings the other vault's keys: a vault with no key takes one as its own, otherwise they are
   // kept in `foreign_identity_keys`. A digest matches under any held key; new digests always
-  // use `identity_key`, and a merge never drops or swaps a digest it already holds.
+  // use `identity_key`. In a merge the newer deletion's digest wins, and a missing one never
+  // replaces a held one.
   identity?: string;
 }
 
