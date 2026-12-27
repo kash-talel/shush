@@ -17,6 +17,7 @@
 
 #![allow(unsafe_code)] // Allocator + Win32 FFI; every block carries a SAFETY comment.
 
+use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
@@ -423,16 +424,30 @@ pub fn count_occurrences_in_process_memory(needle: &[u8]) -> usize {
     sys::count_occurrences_in_process_memory(needle)
 }
 
-/// Wipes an IPC raw body buffer in place before Tauri drops it, eliminating plaintext
-/// credentials from intermediate heap buffers (issue #59).
-pub fn wipe_ipc_buffer(bytes: &[u8]) {
-    if !bytes.is_empty() {
-        // SAFETY: caller passes a slice from Tauri's incoming InvokeBody::Raw buffer
-        // that will be discarded. We overwrite its contents with zeroes in place.
-        unsafe {
-            core::slice::from_raw_parts_mut(bytes.as_ptr() as *mut u8, bytes.len()).zeroize();
-        }
-    }
+/// Wipes an IPC raw body buffer, spare capacity included, before Tauri drops
+/// it, so plaintext credentials do not stay in its heap (issue #59).
+///
+/// Tauri hands commands only `&InvokeBody`, so this writes to a buffer whose
+/// `Vec` is behind a shared reference. That is allowed because a shared
+/// reference freezes the `Vec`'s own fields, not the heap bytes behind its raw
+/// pointer (the Rust Reference's immutability rule follows references and
+/// `Box`es only). The write must go through that raw pointer with its original
+/// write permission, so it takes the whole `Vec`: a `&[u8]`, or a pointer from
+/// `as_ptr()`, is read-only and writing through it is undefined behaviour
+/// (issue #253).
+///
+/// # Safety
+///
+/// While this runs and afterwards, no `&[u8]` borrowed from `buf` before the
+/// call may be used, and no other thread may access its contents.
+#[allow(clippy::ptr_arg)] // A slice would lose the permission to write.
+pub unsafe fn wipe_ipc_buffer(buf: &Vec<u8>) {
+    // SAFETY: a bitwise copy of the `Vec` header shares the allocation and its
+    // write permission. `ManuallyDrop` means only the original ever frees it,
+    // and the copy changes no field of the original (`zeroize` resets only the
+    // copy's length). The caller guarantees nothing else is using the bytes.
+    let mut alias = ManuallyDrop::new(unsafe { core::ptr::read(buf) });
+    alias.zeroize();
 }
 
 #[cfg(windows)]
@@ -663,6 +678,27 @@ mod tests {
         assert_eq!(&b[..], b"init");
         b.clear();
         assert_eq!(b.len(), 0);
+    }
+
+    #[test]
+    fn wipe_ipc_buffer_zeroes_whole_capacity_and_keeps_length() {
+        let mut buf = Vec::with_capacity(64);
+        buf.extend_from_slice(&[0xAA; 64]);
+        buf.truncate(40); // Stale bytes now sit in the spare capacity too.
+
+        // SAFETY: no borrow of `buf` is live and no other thread has it.
+        unsafe { wipe_ipc_buffer(&buf) };
+
+        assert_eq!(buf.len(), 40);
+        assert_eq!(buf, [0; 40]);
+        // SAFETY: the wipe wrote every byte up to the capacity, so the spare
+        // bytes are initialised.
+        let whole = unsafe { core::slice::from_raw_parts(buf.as_ptr(), buf.capacity()) };
+        assert!(whole.iter().all(|&b| b == 0));
+
+        // An empty Vec has no allocation to write to.
+        // SAFETY: as above.
+        unsafe { wipe_ipc_buffer(&Vec::new()) };
     }
 
     #[test]
