@@ -49,7 +49,7 @@ check "duplicate name is flagged" "$body.includes('Another vault already has thi
 $D fill "dialog input[maxlength]" "Work" >/dev/null
 $D click "[aria-label=Teal]" >/dev/null
 $D click "text:Choose a folder and file name" >/dev/null; sleep 2
-$DLG -Title "Where to save the new vault" -Path "$WIN\\usb\\work" >/dev/null
+$DLG -Title "Where to save the new vault" -Path "$WIN\\usb\\work" >/dev/null || bad "Save dialog for the new vault"
 waitfor "$body.includes('work.shush')"
 $D shot shots/01-new-vault-dialog.png >/dev/null
 $D click "text:SET PASSWORD" >/dev/null
@@ -89,7 +89,7 @@ echo "--- open an existing vault file"
 cp usb/work.shush usb/copy.shush
 $D click "text:Open vault file" >/dev/null; waitfor "document.querySelector('dialog[open]')"
 $D click "text:Choose a .shush file" >/dev/null; sleep 2
-$DLG -Title "Open a shush vault" -Path "$WIN\\usb\\copy.shush" >/dev/null
+$DLG -Title "Open a shush vault" -Path "$WIN\\usb\\copy.shush" >/dev/null || bad "Open dialog for the existing vault"
 waitfor "document.querySelector('dialog input[maxlength]')?.value === 'copy'"
 check "name defaults to the file name" "document.querySelector('dialog input[maxlength]').value === 'copy'"
 $D click "text:ADD VAULT" >/dev/null
@@ -108,8 +108,6 @@ check "removal asks for a second click" "$body.includes('Click again to remove')
 $D click "text:Click again to remove" >/dev/null
 waitfor "$slots.length === 2"
 [ -f usb/copy.shush ] && ok "file kept after removing from list" || bad "copy.shush gone"
-pid=$($D eval "window.__TAURI_INTERNALS__.invoke('list_vaults').then(l => l.vaults.find(v => v.is_default).id)" | tr -d '"')
-r=$(invoke "'forget_vault', {id: '$pid'}"); [ "$r" = "DEFAULT_VAULT_PINNED" ] && ok "default vault cannot be removed from list" || bad "got $r"
 
 echo "--- guarded delete"
 $D click "text:Work USB" >/dev/null; waitfor "$disc.includes('disc-violet')"
@@ -139,6 +137,9 @@ grep -q 'Work USB' e2e/vaults.json && bad "deleted vault still listed" || ok "de
 unlockwith "$A"
 check "remaining vault still opens" "!!document.querySelector('nav[aria-label=\"Vault sections\"]')"
 lockapp
+# Only now is no other vault reachable, which is when the default one is pinned.
+pid=$($D eval "window.__TAURI_INTERNALS__.invoke('list_vaults').then(l => l.vaults.find(v => v.is_default).id)" | tr -d '"')
+r=$(invoke "'forget_vault', {id: '$pid'}"); [ "$r" = "DEFAULT_VAULT_PINNED" ] && ok "default vault cannot be removed from list" || bad "got $r"
 
 echo "=== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
