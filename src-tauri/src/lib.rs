@@ -4552,20 +4552,22 @@ mod tests {
         struct M {
             a: u8,
         }
-        let body =
-            tauri::ipc::InvokeBody::Raw(frame(r#"{"a":7}"#, &[b"one", "pässword".as_bytes()]));
+        let raw = frame(r#"{"a":7}"#, &[b"one", "pässword".as_bytes()]);
+        let len = raw.len();
+        let body = tauri::ipc::InvokeBody::Raw(raw);
         let (m, s) = parse_secret_frame::<M>(&body, 2).unwrap();
         assert_eq!(m.a, 7);
         assert_eq!(s[0].as_slice(), b"one");
         assert_eq!(s[1].as_slice(), "pässword".as_bytes());
-        assert_wiped(&body);
+        assert_wiped(&body, len);
     }
 
-    /// The wipe keeps the length, so an emptied buffer cannot pass as wiped.
-    fn assert_wiped(body: &tauri::ipc::InvokeBody) {
+    /// Checks the length too, so an emptied buffer cannot pass as wiped.
+    fn assert_wiped(body: &tauri::ipc::InvokeBody, len: usize) {
         let tauri::ipc::InvokeBody::Raw(raw) = body else {
             panic!("Expected Raw body")
         };
+        assert_eq!(raw.len(), len);
         assert!(raw.iter().all(|b| *b == 0), "IPC buffer must be wiped");
     }
 
@@ -4578,15 +4580,18 @@ mod tests {
         trailing.push(0);
         let truncated = ok[..ok.len() - 1].to_vec();
         for raw in [trailing, truncated, vec![], vec![9, 9, 9, 9, 1]] {
+            let len = raw.len();
             let body = tauri::ipc::InvokeBody::Raw(raw);
             assert!(parse_secret_frame::<M>(&body, 1).is_err());
-            assert_wiped(&body);
+            assert_wiped(&body, len);
         }
         let json = tauri::ipc::InvokeBody::Json(serde_json::json!({"password": "x"}));
         assert!(parse_secret_frame::<M>(&json, 1).is_err());
         // Too few secrets in the frame.
-        let body = tauri::ipc::InvokeBody::Raw(frame("{}", &[b"x"]));
+        let len = ok.len();
+        let body = tauri::ipc::InvokeBody::Raw(ok);
         assert!(parse_secret_frame::<M>(&body, 2).is_err());
+        assert_wiped(&body, len);
     }
 
     /// Passwords reach commands only through a raw frame (issues #115, #252):

@@ -443,11 +443,13 @@ pub fn count_occurrences_in_process_memory(needle: &[u8]) -> usize {
 #[allow(clippy::ptr_arg)] // A slice would lose the permission to write.
 pub unsafe fn wipe_ipc_buffer(buf: &Vec<u8>) {
     // SAFETY: a bitwise copy of the `Vec` header shares the allocation and its
-    // write permission. `ManuallyDrop` means only the original ever frees it,
-    // and the copy changes no field of the original (`zeroize` resets only the
-    // copy's length). The caller guarantees nothing else is using the bytes.
+    // write permission. `ManuallyDrop` means only the original ever frees it.
+    // The caller guarantees nothing else is using the bytes.
     let mut alias = ManuallyDrop::new(unsafe { core::ptr::read(buf) });
-    alias.zeroize();
+    // Slices only, not `Vec::zeroize`: a method given the `&mut Vec` could
+    // reallocate or free the buffer that the original still owns.
+    alias.spare_capacity_mut().zeroize();
+    alias.as_mut_slice().zeroize();
 }
 
 #[cfg(windows)]
