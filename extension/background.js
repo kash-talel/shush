@@ -13,6 +13,11 @@ import { concat, hmac } from "./spake2.js";
 const HOST = "com.shush.vault";
 const VERSION = 1;
 const TIMEOUT_MS = 15000;
+// "Ask before every fill": how long to wait for the answer in shush. Longer
+// than shush's own 60 s, so an answer in its last seconds still counts; shush
+// answers the repeated fill of an ignored prompt with CONFIRM_TIMEOUT.
+const CONFIRM_WAIT_MS = 70000;
+const CONFIRM_POLL_MS = 1000;
 const enc = new TextEncoder();
 
 // ---- encoding helpers ---------------------------------------------------------
@@ -230,10 +235,50 @@ async function matches(tab) {
   return call("match", { tab_origin: origin });
 }
 
+// Waiting fills, so a second click joins the first instead of asking again.
+const filling = new Map();
+
 async function fill(tab, id) {
   const origin = tabOrigin(tab);
   if (!origin) throw new BridgeError("BAD_ORIGIN");
-  return call("fill", { id, tab_origin: origin });
+  const key = JSON.stringify([tab.id, origin, id]);
+  let run = filling.get(key);
+  if (!run) {
+    run = confirmedFill({ id, tab_origin: origin }).finally(() => filling.delete(key));
+    filling.set(key, run);
+  }
+  return run;
+}
+
+/**
+ * `fill`, waiting while shush asks the user (`CONFIRM`). Polls the unsigned
+ * `hello` so that waiting costs no counter and no vault write, then sends the
+ * same `fill` again. That can answer `CONFIRM` once more when another tab was
+ * told about the old prompt's end; then it waits for the new one.
+ */
+async function confirmedFill(fields) {
+  for (;;) {
+    try {
+      return await call("fill", fields);
+    } catch (e) {
+      if (e.code !== "CONFIRM") throw e;
+    }
+    await confirmAnswered();
+  }
+}
+
+/** Resolves once this browser's prompt in shush is answered or has expired. */
+async function confirmAnswered() {
+  const pair_id = (await loadPairing())?.id;
+  if (!pair_id) throw new BridgeError("NOT_PAIRED");
+  const deadline = Date.now() + CONFIRM_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, CONFIRM_POLL_MS));
+    const hello = await call("hello", { pair_id }, { open: true });
+    if (hello.locked) throw new BridgeError("LOCKED");
+    if (!hello.confirm_pending) return;
+  }
+  throw new BridgeError("CONFIRM_TIMEOUT");
 }
 
 // ---- auto-type from shush Quick search (issue #155) ------------------------------

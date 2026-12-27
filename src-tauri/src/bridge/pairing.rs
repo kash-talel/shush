@@ -247,6 +247,8 @@ impl PairingOffer {
                 last_counter: 0,
                 last_used_at: None,
                 paused: false,
+                ask_before_fill: false,
+                idle_release_at: None,
             })
         } else {
             self.attempts_left -= 1;
@@ -273,6 +275,10 @@ pub struct Pairing {
     last_used_at: Option<String>,
     /// Paused by the bulk-fill throttle until the user allows it again.
     paused: bool,
+    /// The user wants to confirm every `fill` in shush.
+    ask_before_fill: bool,
+    /// Unread notice: a release while shush had been idle (RFC 3339).
+    idle_release_at: Option<String>,
 }
 
 impl Pairing {
@@ -315,6 +321,26 @@ impl Pairing {
         self.paused = paused;
     }
 
+    /// Whether every `fill` must be confirmed in shush (issue #260).
+    pub fn asks_before_fill(&self) -> bool {
+        self.ask_before_fill
+    }
+
+    /// Turns the per-fill confirmation on or off.
+    pub fn set_ask_before_fill(&mut self, ask: bool) {
+        self.ask_before_fill = ask;
+    }
+
+    /// When a login was released while shush had been idle, if unread.
+    pub fn idle_release_at(&self) -> Option<&str> {
+        self.idle_release_at.as_deref()
+    }
+
+    /// Records (`Some`) or clears (`None`) the idle-release notice.
+    pub fn set_idle_release_at(&mut self, at: Option<String>) {
+        self.idle_release_at = at;
+    }
+
     /// MAC for a response to the request with `counter`, so the extension can
     /// tell answers really come from shush.
     pub fn sign(&self, counter: u64, body: &[u8]) -> [u8; 32] {
@@ -336,6 +362,8 @@ impl Pairing {
             last_counter: self.last_counter,
             last_used_at: self.last_used_at.clone(),
             paused: self.paused,
+            ask_before_fill: self.ask_before_fill,
+            idle_release_at: self.idle_release_at.clone(),
         }
     }
 
@@ -353,6 +381,8 @@ impl Pairing {
             last_counter: s.last_counter,
             last_used_at: s.last_used_at.clone(),
             paused: s.paused,
+            ask_before_fill: s.ask_before_fill,
+            idle_release_at: s.idle_release_at.clone(),
         })
     }
 

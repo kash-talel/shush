@@ -95,6 +95,11 @@ windows-sys = { version = "0.52", features = [
     "Win32_System_Threading",
     # Browser-ancestry check in shush-host.exe (issue #159).
     "Win32_System_Diagnostics_ToolHelp",
+    # Authenticode check of the browser image in shush-host.exe (issue #260).
+    "Win32_Security_WinTrust",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
     # Crash reports exclude heap memory (issue #6).
     "Win32_System_ErrorReporting",
     # Safe memory scanning for memory hygiene regression tests (issue #59).

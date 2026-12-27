@@ -27,6 +27,13 @@
     PAUSED: "shush paused this browser after many fills. Allow it again in shush Settings, Paired browsers.",
   };
 
+  Object.assign(HINTS, {
+    CONFIRM: "Allow this fill in shush, then try again.",
+    CONFIRM_BUSY: "shush is already asking about another login. Answer it first.",
+    CONFIRM_TIMEOUT: "Nobody answered in shush. Try again.",
+    DENIED: "The fill was denied in shush.",
+  });
+
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     const s = getComputedStyle(el);
@@ -122,6 +129,7 @@
 
   function showList(children) {
     closeList();
+    if (!root) return; // the login form went away while waiting
     list = document.createElement("div");
     list.className = "list";
     list.append(...children);
@@ -161,7 +169,11 @@
   async function onPick(ev, id) {
     if (!ev.isTrusted) return;
     closeList();
+    // Only a fill that waits for an answer in shush takes this long.
+    const waiting = setTimeout(() => showList([note("Waiting for your answer in shush.")]), 600);
     const r = await send({ cmd: "fill", id });
+    clearTimeout(waiting);
+    closeList();
     if (!r.ok) return showList([note(HINTS[r.error] ?? "shush refused to fill this page.")]);
     apply(r.result);
     r.result.password = r.result.username = r.result.totp = "";
