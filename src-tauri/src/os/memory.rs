@@ -455,10 +455,16 @@ pub unsafe fn wipe_ipc_buffer(buf: &Vec<u8>) {
 #[cfg(windows)]
 mod sys {
     use super::PAGE;
+    use core::mem::size_of;
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::ErrorReporting::{
         WerAddExcludedApplication, WerSetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP,
     };
-    use windows_sys::Win32::System::Memory::{VirtualLock, VirtualUnlock};
+    use windows_sys::Win32::System::Memory::{
+        VirtualLock, VirtualQuery, VirtualUnlock, MEMORY_BASIC_INFORMATION, MEM_COMMIT,
+        PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
+        PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+    };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 
     pub fn lock(p: *const core::ffi::c_void, len: usize) -> bool {
@@ -502,32 +508,104 @@ mod sys {
         }
     }
 
+    /// Whether a committed region with this protection can be read, and so
+    /// could hold a copy of a secret. Executable readable pages count too (#263).
+    pub(super) fn is_scannable(protect: u32) -> bool {
+        const READABLE: u32 = PAGE_READONLY
+            | PAGE_READWRITE
+            | PAGE_WRITECOPY
+            | PAGE_EXECUTE_READ
+            | PAGE_EXECUTE_READWRITE
+            | PAGE_EXECUTE_WRITECOPY;
+        (protect & READABLE) != 0 && (protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0
+    }
+
+    /// Copies this process's memory at `address` into `buf` and returns how many
+    /// leading bytes of `buf` are valid. A failed call can still have copied a
+    /// prefix, which must be searched.
+    fn read_memory(address: usize, buf: &mut [u8]) -> usize {
+        let mut bytes_read = 0usize;
+        // SAFETY: the kernel validates the source range and reports failure
+        // instead of faulting; `buf` is writable for `buf.len()` bytes.
+        unsafe {
+            ReadProcessMemory(
+                GetCurrentProcess(),
+                address as *const core::ffi::c_void,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut bytes_read,
+            );
+        }
+        bytes_read.min(buf.len())
+    }
+
+    /// Counts matches in the readable parts of `[start, end)`, reading through
+    /// `chunk`. A page may have changed protection or been decommitted since it
+    /// was queried, so a chunk that cannot be read whole is read page by page
+    /// (#263). `chunk` is left holding scanned bytes: the caller wipes it.
+    pub(super) fn scan_range(start: usize, end: usize, needle: &[u8], chunk: &mut [u8]) -> usize {
+        if needle.is_empty() {
+            return 0;
+        }
+        let needle_start = needle.as_ptr() as usize;
+        let needle_end = needle_start + needle.len();
+        // The read buffer lives in this process too, so its stale contents (a copy of
+        // an earlier chunk) are visible when the scan reaches it; skip them.
+        let chunk_start = chunk.as_ptr() as usize;
+        let chunk_end = chunk_start + chunk.len();
+        let search = |address: usize, bytes: &[u8]| {
+            bytes
+                .windows(needle.len())
+                .enumerate()
+                .filter(|&(i, window)| {
+                    let at = address + i;
+                    !(at >= needle_start && at < needle_end)
+                        && !(at < chunk_end && at + needle.len() > chunk_start)
+                        && window == needle
+                })
+                .count()
+        };
+
+        let mut count = 0;
+        let mut cur = start;
+        // Read in chunks with overlap so needles spanning chunk boundaries match
+        let overlap = needle.len() - 1;
+        while cur < end {
+            let to_read = (end - cur).min(chunk.len());
+            if read_memory(cur, &mut chunk[..to_read]) == to_read {
+                count += search(cur, &chunk[..to_read]);
+            } else {
+                // Search each unbroken run of readable bytes, so a needle that
+                // crosses a page boundary inside a run still matches.
+                let mut run = 0;
+                let mut off = 0;
+                while off < to_read {
+                    let len = (PAGE - (cur + off) % PAGE).min(to_read - off);
+                    let got = read_memory(cur + off, &mut chunk[off..off + len]);
+                    if got < len {
+                        count += search(cur + run, &chunk[run..off + got]);
+                        run = off + len;
+                    }
+                    off += len;
+                }
+                count += search(cur + run, &chunk[run..to_read]);
+            }
+            if to_read <= overlap {
+                break;
+            }
+            cur += to_read - overlap;
+        }
+        count
+    }
+
     pub fn count_occurrences_in_process_memory(needle: &[u8]) -> usize {
         if needle.is_empty() {
             return 0;
         }
-        use core::mem::size_of;
-        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-        use windows_sys::Win32::System::Memory::{
-            VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
-            PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
-        };
-        use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
-        let needle_start = needle.as_ptr() as usize;
-        let needle_end = needle_start + needle.len();
-        let hprocess = unsafe { GetCurrentProcess() };
-
         let mut count = 0;
         let mut address = 0usize;
         let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { core::mem::zeroed() };
         let mut chunk = [0u8; 8192];
-        // The read buffer lives in this process too, so its stale contents (a copy of
-        // an earlier chunk) are visible when the scan reaches this stack; skip them.
-        let chunk_start = chunk.as_ptr() as usize;
-        let chunk_end = chunk_start + chunk.len();
-
-        const READABLE: u32 = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY;
 
         while unsafe {
             VirtualQuery(
@@ -537,49 +615,9 @@ mod sys {
             )
         } != 0
         {
-            let is_accessible = (mbi.State == MEM_COMMIT)
-                && ((mbi.Protect & READABLE) != 0)
-                && ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0);
-
-            if is_accessible && mbi.RegionSize > 0 {
+            if mbi.State == MEM_COMMIT && is_scannable(mbi.Protect) {
                 let base = mbi.BaseAddress as usize;
-                let region_end = base + mbi.RegionSize;
-                let mut cur = base;
-
-                // Read safely in chunks with overlap so needles spanning chunk boundaries match
-                let overlap = needle.len().saturating_sub(1);
-                while cur < region_end {
-                    let to_read = (region_end - cur).min(chunk.len());
-                    let mut bytes_read = 0usize;
-                    let ok = unsafe {
-                        ReadProcessMemory(
-                            hprocess,
-                            cur as *const core::ffi::c_void,
-                            chunk.as_mut_ptr() as *mut core::ffi::c_void,
-                            to_read,
-                            &mut bytes_read,
-                        )
-                    };
-                    if ok != 0 && bytes_read >= needle.len() {
-                        let valid = &chunk[..bytes_read];
-                        for i in 0..=(valid.len() - needle.len()) {
-                            let match_addr = cur + i;
-                            if match_addr >= needle_start && match_addr < needle_end {
-                                continue;
-                            }
-                            if match_addr < chunk_end && match_addr + needle.len() > chunk_start {
-                                continue;
-                            }
-                            if &valid[i..i + needle.len()] == needle {
-                                count += 1;
-                            }
-                        }
-                    }
-                    if to_read <= overlap {
-                        break;
-                    }
-                    cur += to_read - overlap;
-                }
+                count += scan_range(base, base + mbi.RegionSize, needle, &mut chunk);
             }
             let next_addr = mbi.BaseAddress as usize + mbi.RegionSize;
             if next_addr <= address {
@@ -745,5 +783,151 @@ mod tests {
             let count_after = count_occurrences_in_process_memory(canary);
             assert_eq!(count_after, 0, "Canary must be zeroized after drop");
         }
+    }
+
+    /// Built at runtime from a reversed literal (see the canary comment above), so
+    /// only the returned buffer and what the test writes hold the real bytes.
+    #[cfg(windows)]
+    fn canary_from(reversed: &[u8]) -> zeroize::Zeroizing<Vec<u8>> {
+        zeroize::Zeroizing::new(
+            std::hint::black_box(reversed)
+                .iter()
+                .rev()
+                .copied()
+                .collect(),
+        )
+    }
+
+    /// Private committed read/write pages, wiped and released on drop.
+    #[cfg(windows)]
+    struct Pages {
+        ptr: *mut u8,
+        count: usize,
+    }
+
+    #[cfg(windows)]
+    impl Pages {
+        fn new(count: usize) -> Self {
+            use windows_sys::Win32::System::Memory::{
+                VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
+            };
+            // SAFETY: a fresh allocation at an address the system chooses.
+            let ptr = unsafe {
+                VirtualAlloc(
+                    core::ptr::null(),
+                    count * PAGE,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_READWRITE,
+                )
+            };
+            assert!(!ptr.is_null(), "VirtualAlloc failed");
+            Self {
+                ptr: ptr.cast(),
+                count,
+            }
+        }
+
+        fn write(&mut self, offset: usize, bytes: &[u8]) {
+            assert!(offset + bytes.len() <= self.count * PAGE);
+            // SAFETY: in bounds, and written only while the pages are writable.
+            unsafe {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(offset), bytes.len());
+            }
+        }
+
+        fn protect(&mut self, page: usize, count: usize, protect: u32) {
+            use windows_sys::Win32::System::Memory::VirtualProtect;
+            assert!(page + count <= self.count);
+            let mut old = 0;
+            // SAFETY: whole pages of this allocation.
+            let ok = unsafe {
+                VirtualProtect(
+                    self.ptr.add(page * PAGE).cast(),
+                    count * PAGE,
+                    protect,
+                    &mut old,
+                )
+            };
+            assert_ne!(ok, 0, "VirtualProtect failed");
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Pages {
+        fn drop(&mut self) {
+            use windows_sys::Win32::System::Memory::{VirtualFree, MEM_RELEASE, PAGE_READWRITE};
+            self.protect(0, self.count, PAGE_READWRITE);
+            // SAFETY: the whole allocation is writable again and not used after.
+            unsafe {
+                core::slice::from_raw_parts_mut(self.ptr, self.count * PAGE).zeroize();
+                VirtualFree(self.ptr.cast(), 0, MEM_RELEASE);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn memory_scanner_reads_executable_pages() {
+        use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE};
+        let canary = canary_from(b"__5544332211_EGAP_ELBATUCEXE_YRANAC__");
+        for protect in [PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE] {
+            let mut pages = Pages::new(1);
+            pages.write(128, &canary);
+            pages.protect(0, 1, protect);
+            assert!(
+                count_occurrences_in_process_memory(&canary) >= 1,
+                "canary missed in a page with protection {protect:#x}"
+            );
+        }
+    }
+
+    /// `PAGE_EXECUTE_WRITECOPY` cannot be set on private pages, so the flags are
+    /// also checked directly.
+    #[cfg(windows)]
+    #[test]
+    fn memory_scanner_covers_every_readable_protection() {
+        use windows_sys::Win32::System::Memory::{
+            PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
+            PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+        };
+        for protect in [
+            PAGE_READONLY,
+            PAGE_READWRITE,
+            PAGE_WRITECOPY,
+            PAGE_EXECUTE_READ,
+            PAGE_EXECUTE_READWRITE,
+            PAGE_EXECUTE_WRITECOPY,
+        ] {
+            assert!(sys::is_scannable(protect), "{protect:#x}");
+            assert!(!sys::is_scannable(protect | PAGE_GUARD), "{protect:#x}");
+        }
+        assert!(!sys::is_scannable(PAGE_NOACCESS));
+        assert!(!sys::is_scannable(PAGE_EXECUTE));
+    }
+
+    /// The range holds a page that cannot be read, as when a page changes between
+    /// the scanner's query and its read (#263).
+    #[cfg(windows)]
+    #[test]
+    fn memory_scanner_searches_around_an_unreadable_page() {
+        use windows_sys::Win32::System::Memory::PAGE_NOACCESS;
+        let canary = canary_from(b"__1122334455_EGAP_ELBADAERNU_YRANAC__");
+        let mut pages = Pages::new(4);
+        // Across the first page boundary, and just before the unreadable page.
+        pages.write(PAGE - 10, &canary);
+        pages.write(2 * PAGE - canary.len(), &canary);
+        // Just after it, and in the last page.
+        pages.write(3 * PAGE, &canary);
+        pages.write(4 * PAGE - canary.len(), &canary);
+        pages.protect(2, 1, PAGE_NOACCESS);
+
+        let base = pages.ptr as usize;
+        let mut chunk = [0u8; 8192];
+        // Aligned chunks, then unaligned ones that cover parts of three pages.
+        let aligned = sys::scan_range(base, base + 4 * PAGE, &canary, &mut chunk);
+        let unaligned = sys::scan_range(base + 100, base + 4 * PAGE, &canary, &mut chunk);
+        chunk.zeroize();
+        assert_eq!(aligned, 4);
+        assert_eq!(unaligned, 4);
     }
 }
