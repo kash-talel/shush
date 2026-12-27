@@ -588,6 +588,55 @@ Other,https://other.com,bob,pw2
         assert_eq!((p.deleted_locally, p.new_items), (1, 0));
     }
 
+    /// Two vaults that each made their own identity key (issue #256).
+    #[test]
+    fn deleted_logins_match_across_vaults_with_their_own_keys() {
+        use crate::vault::backup::{apply, ImportMode, Manifest};
+        use crate::vault::{hlc::now_ms, sync_merge::merge_peer};
+        let row = |n: &str| format!("name,url,username,password\n{n},https://{n}.io,u,pw\n");
+        let deleted = |name: &str| {
+            let mut v = VaultData::new();
+            import(&mut v, row(name).as_bytes(), true, false).unwrap();
+            let id = v.summaries()[0].id.clone();
+            v.delete_item(&id).unwrap();
+            v
+        };
+        let skipped = |v: &VaultData, name: &str| {
+            let p = import(&mut v.clone(), row(name).as_bytes(), false, false).unwrap();
+            p.deleted_locally == 1
+        };
+        let (a, b, c) = (deleted("a"), deleted("b"), deleted("c"));
+        assert_ne!(a.identity_key, b.identity_key);
+
+        let mut synced = a.clone();
+        merge_peer(&mut synced, &b, now_ms());
+        assert_eq!(synced.identity_key, a.identity_key);
+        assert!(skipped(&synced, "a") && skipped(&synced, "b"));
+        // Keys learnt from one peer travel on to the next.
+        let mut third = c.clone();
+        merge_peer(&mut third, &synced, now_ms());
+        assert!(["a", "b", "c"].iter().all(|n| skipped(&third, n)));
+        // Syncing again adds no duplicate keys.
+        merge_peer(&mut third, &synced, now_ms());
+        assert_eq!(third.foreign_identity_keys.len(), 2);
+
+        let manifest = Manifest {
+            backup_version: 1,
+            exported_at: "2026-11-01T00:00:00Z".into(),
+            app_version: "0".into(),
+            items_count: 0,
+            vault_data: b,
+        };
+        let mut restored = a.clone();
+        apply(&mut restored, &manifest, ImportMode::Replace);
+        assert!(skipped(&restored, "a") && skipped(&restored, "b"));
+
+        // The keys survive the payload's JSON round trip.
+        let json = serde_json::to_vec(&restored).unwrap();
+        let back: VaultData = serde_json::from_slice(&json).unwrap();
+        assert!(skipped(&back, "b"));
+    }
+
     #[test]
     fn preview_does_not_modify() {
         let mut v = VaultData::new();
