@@ -158,6 +158,8 @@ $D eval "$ask_box.click(),1" >/dev/null
 waitfor "$ask_box.checked"
 answer() { # DENY or ALLOW
   waitfor "document.body.innerText.includes('Allow this fill?')" 15000
+  # ALLOW is disabled for a moment after the prompt appears.
+  waitfor "![...document.querySelectorAll('dialog button')].find(b=>b.textContent==='ALLOW').disabled"
   $D click "text:$1" >/dev/null
   waitfor "!document.body.innerText.includes('Allow this fill?')"
   sleep 4

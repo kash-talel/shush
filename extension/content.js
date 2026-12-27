@@ -129,6 +129,7 @@
 
   function showList(children) {
     closeList();
+    if (!root) return; // the login form went away while waiting
     list = document.createElement("div");
     list.className = "list";
     list.append(...children);

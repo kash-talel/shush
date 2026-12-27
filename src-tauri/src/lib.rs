@@ -2385,7 +2385,8 @@ const EVENT_BRIDGE_ATTENTION: &str = "bridge-attention";
 
 /// Puts a bridge request in front of the user. A confirmation was just asked
 /// for from the browser, so the window takes focus; an idle notice only shows
-/// the window and flashes the taskbar.
+/// the window and flashes the taskbar. (A window coming out of the tray may be
+/// activated by Windows, but not while the user is typing in another app.)
 #[cfg(windows)]
 pub(crate) fn surface_bridge_attention(app: &tauri::AppHandle, a: bridge::protocol::Attention) {
     use bridge::protocol::Attention;
@@ -3322,22 +3323,37 @@ fn bridge_set_ask_before_fill(
     id: String,
     ask: bool,
 ) -> Result<(), CmdError> {
-    let read_only = app
-        .state::<VaultState>()
-        .with(|u| u.read_only)
-        .ok_or_else(locked)?;
-    if read_only {
-        return Err(CmdError::new(
-            "READ_ONLY",
-            "A read-only vault cannot remember this setting.",
-        ));
-    }
-    sync_pairings(&app);
-    app.state::<bridge::state::BridgeState>()
-        .bridge()
-        .set_ask_before_fill(&id, ask);
-    persist_pairings(&app);
-    Ok(())
+    let bridge = app.state::<bridge::state::BridgeState>();
+    app.state::<VaultState>()
+        .with_mut(|u| {
+            if u.read_only {
+                return Err(CmdError::new(
+                    "READ_ONLY",
+                    "A read-only vault cannot remember this setting.",
+                ));
+            }
+            let mut b = bridge.bridge();
+            b.load_pairings(&u.vault.data().browser_pairings);
+            let was = b
+                .pairings()
+                .iter()
+                .any(|p| p.id() == id && p.asks_before_fill());
+            b.set_ask_before_fill(&id, ask);
+            if b.take_dirty() {
+                persist_into(&mut b, u);
+            }
+            // Still unsaved: a lock would silently undo the choice.
+            if b.take_dirty() {
+                b.set_ask_before_fill(&id, was);
+                b.mark_dirty();
+                return Err(CmdError::new(
+                    "SAVE_FAILED",
+                    "The vault could not be saved, so the setting was not changed.",
+                ));
+            }
+            Ok(())
+        })
+        .ok_or_else(locked)?
 }
 
 /// The user's answer to an "ask before every fill" prompt.

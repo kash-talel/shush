@@ -644,7 +644,6 @@ export const bridgeCancelPairing = () => invoke<void>("bridge_cancel_pairing");
 export const bridgeRevoke = (id: string) => invoke<void>("bridge_revoke", { id });
 /** Confirms a pairing paused by the bulk-fill throttle may fill again. */
 export const bridgeResumePairing = (id: string) => invoke<void>("bridge_resume_pairing", { id });
-/** Writes the pending save into the vault (new login, or password update). */
 export const bridgeSetAskBeforeFill = (id: string, ask: boolean) =>
   invoke<void>("bridge_set_ask_before_fill", { id, ask });
 export const bridgeAnswerConfirm = (ticket: number, allow: boolean) =>
@@ -652,6 +651,7 @@ export const bridgeAnswerConfirm = (ticket: number, allow: boolean) =>
 export const bridgeDismissIdleNotice = (id: string) => invoke<void>("bridge_dismiss_idle_notice", { id });
 /** The bridge has a new confirmation or idle notice to show. */
 export const BRIDGE_ATTENTION_EVENT = "bridge-attention";
+/** Writes the pending save into the vault (new login, or password update). */
 export const bridgeApproveSave = (origin: string, username: string) =>
   invoke<string>("bridge_approve_save", { origin, username });
 export const bridgeRejectSave = (origin: string, username: string) =>

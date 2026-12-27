@@ -16,10 +16,10 @@
 //! cached URL retrieval only): shush makes no connections the user did not ask
 //! for.
 
-/// Each allowed browser image and the organisations (the `O=` of the signing
-/// certificate) that may have signed it.
 use std::path::{Path, PathBuf};
 
+/// Each allowed browser image and the organisations (the `O=` of the signing
+/// certificate) that may have signed it.
 const BROWSERS: [(&str, &[&str]); 6] = [
     ("chrome.exe", &["Google LLC"]),
     ("msedge.exe", &["Microsoft Corporation"]),

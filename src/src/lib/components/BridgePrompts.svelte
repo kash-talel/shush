@@ -14,6 +14,10 @@
   // "ask before every fill" prompt, and logins released while shush was idle.
   let info = $state<BridgeInfo | null>(null);
   let busy = $state(false);
+  // ALLOW works only after the prompt has been on screen for a moment, so a
+  // click meant for something else (or the previous prompt) cannot approve it.
+  const ARM_MS = 700;
+  let armed = $state(false);
 
   const confirm = $derived(info?.confirms[0] ?? null);
   const notices = $derived(info?.pairings.filter((p) => p.idle_release_at) ?? []);
@@ -44,16 +48,23 @@
     return () => void off.then((f) => f());
   });
 
-  // A shown prompt expires on the Rust side; follow it.
+  // A shown prompt expires on the Rust side, and a notice goes away when its
+  // browser is revoked elsewhere; follow both.
+  const showing = $derived(confirm !== null || notices.length > 0);
   $effect(() => {
-    if (!confirm) return;
+    if (!showing) return;
     const poll = setInterval(refresh, 1000);
     return () => clearInterval(poll);
   });
 
   function show(d: HTMLDialogElement) {
     d.showModal();
-    return () => d.close();
+    armed = false;
+    const arm = setTimeout(() => (armed = true), ARM_MS);
+    return () => {
+      clearTimeout(arm);
+      d.close();
+    };
   }
 </script>
 
@@ -82,6 +93,10 @@
       {@attach show}
       aria-labelledby="fill-confirm-title"
       class="acrylic m-auto w-[min(440px,calc(100vw-32px))] rounded-[6px] p-5 text-zinc-200 backdrop:bg-black/70"
+      onkeydown={(e) => {
+        // Esc answers this prompt only; it must not also close an open editor.
+        if (e.key === "Escape") e.stopPropagation();
+      }}
       oncancel={(e) => {
         e.preventDefault();
         void run(() => bridgeAnswerConfirm(confirm.ticket, false));
@@ -98,7 +113,7 @@
       <div class="mt-4 flex gap-2">
         <!-- svelte-ignore a11y_autofocus -->
         <button type="button" autofocus class="key-steel h-9 flex-1 text-xs" disabled={busy} onclick={() => run(() => bridgeAnswerConfirm(confirm.ticket, false))}>DENY</button>
-        <button type="button" class="key h-9 flex-1 text-xs" disabled={busy} onclick={() => run(() => bridgeAnswerConfirm(confirm.ticket, true))}>ALLOW</button>
+        <button type="button" class="key h-9 flex-1 text-xs" disabled={busy || !armed} onclick={() => run(() => bridgeAnswerConfirm(confirm.ticket, true))}>ALLOW</button>
       </div>
     </dialog>
   {/key}

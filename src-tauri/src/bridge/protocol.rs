@@ -33,9 +33,10 @@
 //! except a paused pairing's, which leaves it for another browser.
 //!
 //! A pairing with "ask before every fill" (issue #260) answers `fill` with
-//! `CONFIRM` and shush asks the user. `hello` reports `confirm_pending`; once it
-//! is `false` the extension sends the same `fill` again, which answers with the
-//! login (approved, once) or `DENIED`. Another login while one is waiting is
+//! `CONFIRM` and shush asks the user. `hello` with this `pair_id` reports
+//! `confirm_pending`; once it is `false` the extension sends the same `fill`
+//! again, which answers with the login (approved, once), `DENIED` or, if nobody
+//! answered, `CONFIRM_TIMEOUT` (once, without a new prompt). Another login while one is waiting is
 //! `CONFIRM_BUSY`. `autotype_take` does not ask: the user just picked that login
 //! in shush.
 //!
@@ -77,6 +78,12 @@ pub const IDLE_NOTICE_AFTER: Duration = Duration::from_secs(30 * 60);
 /// How long a confirmation waits for the user, and how long an approval stays
 /// usable by the retried `fill`.
 pub const CONFIRM_TTL: Duration = Duration::from_secs(60);
+/// The `fill` repeated this soon after its prompt expired gets
+/// `CONFIRM_TIMEOUT` instead of prompting again.
+pub const EXPIRED_GRACE: Duration = Duration::from_secs(10);
+/// Focus changes this soon after shush surfaced its own window are not taken
+/// for the user being there.
+const SURFACE_GRACE: Duration = Duration::from_secs(2);
 /// After a denial the pairing is refused without a new prompt for this long.
 pub const DENY_COOLDOWN: Duration = Duration::from_secs(30);
 
@@ -99,7 +106,11 @@ impl Drop for Envelope {
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Hello,
+    Hello {
+        /// Unsigned: the pairing whose confirmation the extension waits for.
+        #[serde(default)]
+        pair_id: Option<String>,
+    },
     Pair {
         #[serde(alias = "ext_msg")]
         ext_nonce: String,
@@ -175,6 +186,14 @@ impl Confirm {
             _ => CONFIRM_TTL,
         };
         now.duration_since(self.since) < ttl
+    }
+
+    /// Whether [`Bridge::confirm_gate`] still needs it: live, or a prompt that
+    /// expired moments ago and whose `fill` has yet to hear about it.
+    fn is_kept(&self, now: Instant) -> bool {
+        self.is_live(now)
+            || (self.state == ConfirmState::Waiting
+                && now.duration_since(self.since) < CONFIRM_TTL + EXPIRED_GRACE)
     }
 }
 
@@ -312,6 +331,8 @@ pub struct Bridge {
     last_activity: Option<Instant>,
     /// Set by a request, taken by the server to surface the window.
     attention: Option<Attention>,
+    /// When shush last brought up its own window for a request.
+    surfaced: Option<Instant>,
     /// Pairings or counters changed since the last [`Bridge::take_dirty`].
     dirty: bool,
 }
@@ -397,12 +418,21 @@ impl Bridge {
 
     /// The user used a shush window just now.
     pub fn note_activity(&mut self, now: Instant) {
-        self.last_activity = Some(now);
+        let by_shush = self
+            .surfaced
+            .is_some_and(|t| now.duration_since(t) < SURFACE_GRACE);
+        if !by_shush {
+            self.last_activity = Some(now);
+        }
     }
 
     /// What the last requests want the user to see; resets the flag.
     pub fn take_attention(&mut self) -> Option<Attention> {
-        self.attention.take()
+        let a = self.attention.take();
+        if a.is_some() {
+            self.surfaced = Some(Instant::now());
+        }
+        a
     }
 
     /// Turns "ask before every fill" on or off for a pairing.
@@ -459,6 +489,7 @@ impl Bridge {
             ConfirmState::Denied
         };
         c.since = now;
+        self.last_activity = Some(now);
         true
     }
 
@@ -475,12 +506,18 @@ impl Bridge {
             return Ok(());
         }
         let pid = self.pairings[i].id().to_string();
-        self.confirms.retain(|c| c.is_live(now));
+        self.confirms.retain(|c| c.is_kept(now));
         if let Some(k) = self.confirms.iter().position(|c| c.pair_id == pid) {
             let c = &self.confirms[k];
             let same = c.item_id == item_id && c.origin == origin;
             match c.state {
                 ConfirmState::Denied => return Err("DENIED"),
+                ConfirmState::Waiting if !c.is_live(now) => {
+                    self.confirms.remove(k);
+                    if same {
+                        return Err("CONFIRM_TIMEOUT");
+                    }
+                }
                 ConfirmState::Waiting if same => return Err("CONFIRM"),
                 // The prompt on screen must not change under the user's cursor.
                 ConfirmState::Waiting => return Err("CONFIRM_BUSY"),
@@ -682,7 +719,7 @@ impl Bridge {
         if self.sealed {
             // No pairing is loaded: only `hello` is answered (unsigned).
             let result = match req {
-                Request::Hello => self.dispatch(&req, None, vault, now),
+                Request::Hello { .. } => self.dispatch(&req, None, vault, now),
                 _ => Err("LOCKED"),
             };
             return answer(env.rid, None, None, result);
@@ -700,7 +737,7 @@ impl Bridge {
             (None, None, None) => None,
             _ => return answer(env.rid, None, None, Err("BAD_REQUEST")),
         };
-        let open = matches!(req, Request::Hello | Request::Pair { .. });
+        let open = matches!(req, Request::Hello { .. } | Request::Pair { .. });
         if auth.is_none() && !open {
             return answer(env.rid, None, None, Err("NOT_PAIRED"));
         }
@@ -746,7 +783,7 @@ impl Bridge {
         now: Instant,
     ) -> Result<Value, &'static str> {
         match req {
-            Request::Hello => {
+            Request::Hello { pair_id } => {
                 let nonce = self
                     .offer
                     .as_ref()
@@ -758,7 +795,10 @@ impl Bridge {
                     "paired": paired.is_some(),
                     "pairing_nonce": nonce,
                     "autotype_pending": self.autotype_waiting(now),
-                    "confirm_pending": !self.pending_confirms(now).is_empty(),
+                    "confirm_pending": self
+                        .pending_confirms(now)
+                        .iter()
+                        .any(|c| Some(&c.pair_id) == pair_id.as_ref()),
                 }))
             }
             Request::Pair { ext_nonce, proof } => {
@@ -985,7 +1025,11 @@ mod tests {
     }
 
     fn send(b: &mut Bridge, env: Value, v: Option<&VaultData>) -> Value {
-        let out = b.handle(env.to_string().as_bytes(), v, Instant::now());
+        send_at(b, env, v, Instant::now())
+    }
+
+    fn send_at(b: &mut Bridge, env: Value, v: Option<&VaultData>, now: Instant) -> Value {
+        let out = b.handle(env.to_string().as_bytes(), v, now);
         let env: Value = serde_json::from_slice(&out).unwrap();
         serde_json::from_str(env["body"].as_str().unwrap()).unwrap()
     }
@@ -995,13 +1039,24 @@ mod tests {
     }
 
     fn signed(b: &mut Bridge, ext: &mut Ext, body: Value, v: Option<&VaultData>) -> Value {
+        signed_at(b, ext, body, v, Instant::now())
+    }
+
+    fn signed_at(
+        b: &mut Bridge,
+        ext: &mut Ext,
+        body: Value,
+        v: Option<&VaultData>,
+        now: Instant,
+    ) -> Value {
         ext.counter += 1;
         let body = body.to_string();
         let mac = B64.encode(request_mac(&ext.key, ext.counter, body.as_bytes()));
-        send(
+        send_at(
             b,
             json!({"v":1,"rid":ext.counter,"pair_id":ext.pair_id,"counter":ext.counter,"mac":mac,"body":body}),
             v,
+            now,
         )
     }
 
@@ -1177,12 +1232,12 @@ mod tests {
     }
 
     fn fill(b: &mut Bridge, e: &mut Ext, id: &str, v: &VaultData) -> Value {
-        signed(
-            b,
-            e,
-            json!({"type":"fill","id":id,"tab_origin":"https://site.test"}),
-            Some(v),
-        )
+        fill_at(b, e, id, v, Instant::now())
+    }
+
+    fn fill_at(b: &mut Bridge, e: &mut Ext, id: &str, v: &VaultData, now: Instant) -> Value {
+        let body = json!({"type":"fill","id":id,"tab_origin":"https://site.test"});
+        signed_at(b, e, body, Some(v), now)
     }
 
     #[test]
@@ -1366,8 +1421,12 @@ mod tests {
         assert_eq!(r["error"], "CONFIRM");
         assert!(!r.to_string().contains("\"pw\""));
         assert_eq!(b.take_attention(), Some(Attention::Confirm));
-        let hello = open(&mut b, json!({"type":"hello"}));
+        let ask = json!({"type":"hello","pair_id":e.pair_id});
+        let hello = open(&mut b, ask.clone());
         assert_eq!(hello["result"]["confirm_pending"], true);
+        // Another browser is not told to wait for this one's prompt.
+        let other = open(&mut b, json!({"type":"hello","pair_id":"other"}));
+        assert_eq!(other["result"]["confirm_pending"], false);
         // Retrying while unanswered neither releases nor prompts again.
         assert_eq!(fill(&mut b, &mut e, "i0", &v)["error"], "CONFIRM");
         assert_eq!(b.take_attention(), None);
@@ -1376,7 +1435,7 @@ mod tests {
         assert_eq!(p[0].origin, "https://site.test:443");
 
         assert!(b.answer_confirm(p[0].ticket, true, Instant::now()));
-        let hello = open(&mut b, json!({"type":"hello"}));
+        let hello = open(&mut b, ask);
         assert_eq!(hello["result"]["confirm_pending"], false);
         assert_eq!(fill(&mut b, &mut e, "i0", &v)["result"]["password"], "pw");
         // One approval, one release.
@@ -1412,6 +1471,18 @@ mod tests {
         let late = Instant::now() + CONFIRM_TTL;
         assert!(b.pending_confirms(late).is_empty());
         assert!(!b.answer_confirm(t, true, late));
+        // The waiting fill hears about it once, without a second prompt.
+        let origin = "https://site.test:443";
+        b.take_attention();
+        assert_eq!(
+            b.confirm_gate(0, "i0", origin, late),
+            Err("CONFIRM_TIMEOUT")
+        );
+        assert_eq!(b.take_attention(), None);
+        assert_eq!(b.confirm_gate(0, "i0", origin, late), Err("CONFIRM"));
+        // Long after, the next fill just asks.
+        let later = late + CONFIRM_TTL + EXPIRED_GRACE;
+        assert_eq!(b.confirm_gate(0, "i0", origin, later), Err("CONFIRM"));
     }
 
     #[test]
@@ -1442,18 +1513,22 @@ mod tests {
         fill(&mut b, &mut e, "i0", &v);
         assert!(b.pairings()[0].idle_release_at().is_none(), "in use");
 
-        let Some(long_ago) = Instant::now().checked_sub(IDLE_NOTICE_AFTER) else {
-            return; // the machine booted less than IDLE_NOTICE_AFTER ago
-        };
-        b.note_activity(long_ago);
-        fill(&mut b, &mut e, "i0", &v);
+        let late = Instant::now() + IDLE_NOTICE_AFTER;
+        fill_at(&mut b, &mut e, "i0", &v, late);
         assert_eq!(b.take_attention(), Some(Attention::IdleRelease));
         assert!(b.export_pairings()[0].idle_release_at.is_some());
-        fill(&mut b, &mut e, "i1", &v);
+        fill_at(&mut b, &mut e, "i1", &v, late);
         assert_eq!(b.take_attention(), None, "raised once while unread");
 
         b.dismiss_idle_notice(&e.pair_id);
         assert!(b.export_pairings()[0].idle_release_at.is_none());
+
+        // Focus that shush's own window caused is not the user coming back.
+        b.last_activity = Some(Instant::now());
+        b.surfaced = Some(late);
+        b.note_activity(late);
+        fill_at(&mut b, &mut e, "i0", &v, late + IDLE_NOTICE_AFTER / 2);
+        assert_eq!(b.take_attention(), Some(Attention::IdleRelease));
     }
 
     #[test]

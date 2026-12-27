@@ -39,7 +39,7 @@ the browser's signature (#260).
 Browsers only read the real `HKCU\Software\...\NativeMessagingHosts` keys, so this run writes them.
 It aborts if a `com.shush.vault` key already exists and deletes the keys on exit either way.
 
-Last run: 2026-11-13, Edge 157, 15 passed.
+Last run: 2026-12-27, 19 passed.
 
 ## Pipe listener, image check, limits and squat warning: `e2e-pipe.sh` (issue #153)
 
