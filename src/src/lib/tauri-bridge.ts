@@ -609,13 +609,31 @@ export interface BridgePairing {
   code: string;
   seconds_left: number;
 }
+export interface BridgeConfirm {
+  ticket: number;
+  pair_id: string;
+  origin: string;
+  title: string;
+  username: string;
+  seconds_left: number;
+}
+
 export interface BridgeInfo {
   /** Whether the native-messaging pipe is being served. */
   serving: boolean;
   /** Plain-words reason when it is not (e.g. the pipe name is squatted). */
   warning: string | null;
   /** `last_used_at` is when a login was last filled (RFC 3339); `paused` = held by the bulk-fill throttle. */
-  pairings: { id: string; last_used_at: string | null; paused: boolean }[];
+  pairings: {
+    id: string;
+    last_used_at: string | null;
+    paused: boolean;
+    ask_before_fill: boolean;
+    /** Unread notice: a login released while shush had been idle. */
+    idle_release_at: string | null;
+  }[];
+  /** Fills waiting for the user (pairings that ask before every fill). */
+  confirms: BridgeConfirm[];
   /** Saves offered by the extension; passwords never reach the UI. */
   pending: { origin: string; username: string }[];
   code: BridgePairing | null;
@@ -627,6 +645,13 @@ export const bridgeRevoke = (id: string) => invoke<void>("bridge_revoke", { id }
 /** Confirms a pairing paused by the bulk-fill throttle may fill again. */
 export const bridgeResumePairing = (id: string) => invoke<void>("bridge_resume_pairing", { id });
 /** Writes the pending save into the vault (new login, or password update). */
+export const bridgeSetAskBeforeFill = (id: string, ask: boolean) =>
+  invoke<void>("bridge_set_ask_before_fill", { id, ask });
+export const bridgeAnswerConfirm = (ticket: number, allow: boolean) =>
+  invoke<void>("bridge_answer_confirm", { ticket, allow });
+export const bridgeDismissIdleNotice = (id: string) => invoke<void>("bridge_dismiss_idle_notice", { id });
+/** The bridge has a new confirmation or idle notice to show. */
+export const BRIDGE_ATTENTION_EVENT = "bridge-attention";
 export const bridgeApproveSave = (origin: string, username: string) =>
   invoke<string>("bridge_approve_save", { origin, username });
 export const bridgeRejectSave = (origin: string, username: string) =>

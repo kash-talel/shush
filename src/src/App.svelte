@@ -6,6 +6,7 @@
   import CreateVaultScreen from "./lib/components/CreateVaultScreen.svelte";
   import Dashboard from "./lib/components/Dashboard.svelte";
   import OnboardingScreen from "./lib/components/OnboardingScreen.svelte";
+  import BridgePrompts from "./lib/components/BridgePrompts.svelte";
   import {
     appInfo,
     lock,
@@ -155,6 +156,9 @@
     {/key}
   {:else}
     <div class="flex-1"></div>
+  {/if}
+  {#if summary}
+    <BridgePrompts />
   {/if}
   <StatusBar
     {info}

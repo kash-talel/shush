@@ -146,6 +146,13 @@ pub struct StoredPairing {
     /// Settings (issue #159). Stored so a lock and unlock does not lift it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    /// Ask in shush before every `fill` through this pairing (issue #260).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_before_fill: bool,
+    /// When a login was released to this browser while shush had been idle for
+    /// a long time (RFC 3339); cleared when the user dismisses the notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_release_at: Option<String>,
 }
 
 impl VaultData {

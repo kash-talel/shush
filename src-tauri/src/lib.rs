@@ -2379,6 +2379,28 @@ pub fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+/// Event telling the UI that the bridge has something to show (issue #260).
+#[cfg(windows)]
+const EVENT_BRIDGE_ATTENTION: &str = "bridge-attention";
+
+/// Puts a bridge request in front of the user. A confirmation was just asked
+/// for from the browser, so the window takes focus; an idle notice only shows
+/// the window and flashes the taskbar.
+#[cfg(windows)]
+pub(crate) fn surface_bridge_attention(app: &tauri::AppHandle, a: bridge::protocol::Attention) {
+    use bridge::protocol::Attention;
+    let _ = app.emit(EVENT_BRIDGE_ATTENTION, ());
+    match a {
+        Attention::Confirm => show_main_window(app),
+        Attention::IdleRelease => {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+            }
+        }
+    }
+}
+
 /// True for URLs that serve shush's own bundled frontend (issue #20). Release
 /// builds load from Tauri's custom protocol (`http://tauri.localhost` on
 /// Windows, `tauri://localhost` elsewhere); debug builds also allow the Vite
@@ -3079,6 +3101,21 @@ struct PairedBrowser {
     last_used_at: Option<String>,
     /// Paused by the bulk-fill throttle until the user confirms (issue #159).
     paused: bool,
+    /// Every fill is confirmed in shush (issue #260).
+    ask_before_fill: bool,
+    /// Unread notice: a login released while shush had been idle (RFC 3339).
+    idle_release_at: Option<String>,
+}
+
+/// A fill waiting for the user's answer. Never includes the password.
+#[derive(Serialize)]
+struct PendingFill {
+    ticket: u64,
+    pair_id: String,
+    origin: String,
+    title: String,
+    username: String,
+    seconds_left: u64,
 }
 
 /// A save the extension offered, waiting for approval. Never includes the password.
@@ -3104,6 +3141,7 @@ struct BridgeInfo {
     warning: Option<String>,
     pairings: Vec<PairedBrowser>,
     pending: Vec<PendingSaveInfo>,
+    confirms: Vec<PendingFill>,
     code: Option<PairingCode>,
 }
 
@@ -3167,17 +3205,45 @@ fn bridge_state(app: tauri::AppHandle) -> Result<BridgeInfo, CmdError> {
     let bridge = app.state::<bridge::state::BridgeState>();
     let (serving, warning) = serving_warning(bridge.serving());
     sync_pairings(&app);
+    // Vault lock first, then the bridge: the pipe server's order.
+    let confirms = app
+        .state::<VaultState>()
+        .with(|u| {
+            let pending = bridge.bridge().pending_confirms(std::time::Instant::now());
+            pending
+                .into_iter()
+                .filter_map(|c| {
+                    u.vault.data().items.iter().find_map(|i| match i {
+                        vault::models::VaultItem::Login(l) if l.base.id == c.item_id => {
+                            Some(PendingFill {
+                                ticket: c.ticket,
+                                pair_id: c.pair_id.clone(),
+                                origin: c.origin.clone(),
+                                title: l.base.title.clone(),
+                                username: l.username.clone(),
+                                seconds_left: c.seconds_left,
+                            })
+                        }
+                        _ => None,
+                    })
+                })
+                .collect()
+        })
+        .ok_or_else(locked)?;
     let b = bridge.bridge();
     Ok(BridgeInfo {
         serving,
         warning,
+        confirms,
         pairings: b
-            .pairing_infos()
-            .into_iter()
-            .map(|(id, last_used_at, paused)| PairedBrowser {
-                id,
-                last_used_at,
-                paused,
+            .pairings()
+            .iter()
+            .map(|p| PairedBrowser {
+                id: p.id().to_string(),
+                last_used_at: p.last_used_at().map(str::to_string),
+                paused: p.is_paused(),
+                ask_before_fill: p.asks_before_fill(),
+                idle_release_at: p.idle_release_at().map(str::to_string),
             })
             .collect(),
         pending: b
@@ -3245,6 +3311,64 @@ fn bridge_resume_pairing(app: tauri::AppHandle, id: String) -> Result<(), CmdErr
     app.state::<bridge::state::BridgeState>()
         .bridge()
         .resume(&id);
+    persist_pairings(&app);
+    Ok(())
+}
+
+/// Turns "ask before every fill" on or off for one paired browser (issue #260).
+#[tauri::command]
+fn bridge_set_ask_before_fill(
+    app: tauri::AppHandle,
+    id: String,
+    ask: bool,
+) -> Result<(), CmdError> {
+    let read_only = app
+        .state::<VaultState>()
+        .with(|u| u.read_only)
+        .ok_or_else(locked)?;
+    if read_only {
+        return Err(CmdError::new(
+            "READ_ONLY",
+            "A read-only vault cannot remember this setting.",
+        ));
+    }
+    sync_pairings(&app);
+    app.state::<bridge::state::BridgeState>()
+        .bridge()
+        .set_ask_before_fill(&id, ask);
+    persist_pairings(&app);
+    Ok(())
+}
+
+/// The user's answer to an "ask before every fill" prompt.
+#[tauri::command]
+fn bridge_answer_confirm(app: tauri::AppHandle, ticket: u64, allow: bool) -> Result<(), CmdError> {
+    if !app.state::<VaultState>().is_unlocked() {
+        return Err(locked());
+    }
+    let answered = app
+        .state::<bridge::state::BridgeState>()
+        .bridge()
+        .answer_confirm(ticket, allow, std::time::Instant::now());
+    if answered {
+        Ok(())
+    } else {
+        Err(CmdError::new(
+            "NOT_FOUND",
+            "That request is no longer waiting.",
+        ))
+    }
+}
+
+/// The user read the notice about a release while shush had been idle.
+#[tauri::command]
+fn bridge_dismiss_idle_notice(app: tauri::AppHandle, id: String) -> Result<(), CmdError> {
+    if !app.state::<VaultState>().is_unlocked() {
+        return Err(locked());
+    }
+    app.state::<bridge::state::BridgeState>()
+        .bridge()
+        .dismiss_idle_notice(&id);
     persist_pairings(&app);
     Ok(())
 }
@@ -4432,12 +4556,20 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
         // Spec §1: tray persistence. Closing the window hides it; the idle /
         // session auto-lock keeps an unattended vault from staying open.
         .on_window_event(|window, event| match event {
+            // Focus gained or lost: the user is using shush (the idle notice
+            // for browser fills counts from here, issue #260).
+            tauri::WindowEvent::Focused(focused) => {
+                window
+                    .state::<bridge::state::BridgeState>()
+                    .bridge()
+                    .note_activity(std::time::Instant::now());
+                // Spotlight is transient: clicking elsewhere dismisses it.
+                if !focused && window.label() == "spotlight" {
+                    let _ = window.hide();
+                }
+            }
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.hide();
-            }
-            // Spotlight is transient: clicking elsewhere dismisses it.
-            tauri::WindowEvent::Focused(false) if window.label() == "spotlight" => {
                 let _ = window.hide();
             }
             _ => {}
@@ -4508,6 +4640,9 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
             bridge_cancel_pairing,
             bridge_revoke,
             bridge_resume_pairing,
+            bridge_set_ask_before_fill,
+            bridge_answer_confirm,
+            bridge_dismiss_idle_notice,
             bridge_approve_save,
             bridge_reject_save,
             bridge_autotype,

@@ -18,6 +18,7 @@
 # 5. Inline fill on http://localhost:<PAGE_PORT> fills username and password.
 # 6. No fill on another origin (http://127.0.0.1:<PAGE_PORT>).
 # 7. No fill while shush is locked; fill again after unlock (pairing persisted in the vault).
+# 7b. Ask before every fill (#260): shush prompts; Deny releases nothing, Allow fills.
 # 8. Revoke in shush: the extension is refused and wipes its stored key.
 # 9. Unticking the toggle removes the keys and manifests.
 
@@ -74,11 +75,15 @@ invoke "'create_item',{kind:'login',draft:{title:'Local test',username:'e2e-user
 $D click "text:SKIP FOR NOW" >/dev/null
 waitfor "document.body.innerText.includes('Local test')"
 
+# By label: other cards on that page have checkboxes too.
+support_box="[...document.querySelectorAll('label')].find(l=>l.textContent.includes('Allow browsers')).querySelector('input')"
+
 echo "--- 1. Settings toggle registers the host"
 $D click "text:Backup & import" >/dev/null
 waitfor "document.body.innerText.includes('Allow browsers')"
-$D click "input[type=checkbox]" >/dev/null
-waitfor "document.querySelector('input[type=checkbox]').checked"
+waitfor "!$support_box.disabled"
+$D eval "$support_box.click(),1" >/dev/null
+waitfor "$support_box.checked"
 [ "$(keys_present)" = "3" ] && ok "three HKCU keys written" || bad "three HKCU keys written"
 manifest=$(ps "Get-Content ((Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.shush.vault').'(default)') -Raw")
 echo "$manifest" | grep -q "chrome-extension://$EXT_ID/" && ok "Edge manifest pins the extension id" || bad "Edge manifest pins the extension id"
@@ -145,8 +150,32 @@ reload_page
 $E fill "localhost:$PAGE_PORT"
 [ "$(fill_result "localhost:$PAGE_PORT")" = "$expected" ] && ok "fill after unlock (pairing persisted)" || bad "fill after unlock (pairing persisted)"
 
-echo "--- 8. revoke"
+echo "--- 7b. ask before every fill"
 $D click "text:Backup & import" >/dev/null
+waitfor "document.body.innerText.includes('Ask before every fill')"
+ask_box="[...document.querySelectorAll('label')].find(l=>l.textContent.includes('Ask before every fill')).querySelector('input')"
+$D eval "$ask_box.click(),1" >/dev/null
+waitfor "$ask_box.checked"
+answer() { # DENY or ALLOW
+  waitfor "document.body.innerText.includes('Allow this fill?')" 15000
+  $D click "text:$1" >/dev/null
+  waitfor "!document.body.innerText.includes('Allow this fill?')"
+  sleep 4
+}
+reload_page
+$E fill "localhost:$PAGE_PORT"
+check "shush asks, naming the login" "document.body.innerText.includes('Allow this fill?') && document.querySelector('dialog').innerText.includes('e2e-user')"
+[ "$(fill_result "localhost:$PAGE_PORT")" = "$empty" ] && ok "nothing filled while asking" || bad "nothing filled while asking"
+answer ALLOW
+[ "$(fill_result "localhost:$PAGE_PORT")" = "$expected" ] && ok "filled after Allow" || bad "filled after Allow"
+reload_page
+$E fill "localhost:$PAGE_PORT"
+answer DENY
+[ "$(fill_result "localhost:$PAGE_PORT")" = "$empty" ] && ok "nothing filled after Deny" || bad "nothing filled after Deny"
+$D eval "$ask_box.click(),1" >/dev/null
+waitfor "!$ask_box.checked"
+
+echo "--- 8. revoke"
 waitfor "document.body.innerText.includes('REVOKE')"
 $D click "text:REVOKE" >/dev/null
 waitfor "!document.body.innerText.includes('REVOKE')"
@@ -157,8 +186,8 @@ $E fill "localhost:$PAGE_PORT"
   && ok "extension wiped its key" || bad "extension wiped its key"
 
 echo "--- 9. untick removes the registration"
-$D click "input[type=checkbox]" >/dev/null
-waitfor "!document.querySelector('input[type=checkbox]').checked"
+$D eval "$support_box.click(),1" >/dev/null
+waitfor "!$support_box.checked"
 [ "$(keys_present)" = "0" ] && ok "keys removed" || bad "keys removed"
 
 echo

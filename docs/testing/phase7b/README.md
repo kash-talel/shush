@@ -29,10 +29,12 @@ CDP_PORT=<app CDP port> bash docs/testing/phase7b/e2e-phase7b.sh <scratch dir>
 
 It loads `extension/` unpacked in a headless Edge with its own profile, serves a login form from
 `page.mjs` on `127.0.0.1:8765`, and drives both the app and Edge over CDP with `edge.mjs` (no
-desktop input). The 15 checks cover registration through the Settings toggle, the pinned extension
+desktop input). The 19 checks cover registration through the Settings toggle, the pinned extension
 id, the popup reaching shush through the registered `shush-host.exe`, pairing, inline fill on the
 item's origin, no fill on another origin, while locked, or after revoke (the extension then wipes its
-key), and removal of the keys when the toggle is unticked.
+key), ask-before-fill (prompt, Allow, Deny), and removal of the keys when the toggle is unticked. The
+host runs without `SHUSH_HOST_SKIP_ANCESTRY`, so this is also the live check of the parent chain and
+the browser's signature (#260).
 
 Browsers only read the real `HKCU\Software\...\NativeMessagingHosts` keys, so this run writes them.
 It aborts if a `com.shush.vault` key already exists and deletes the keys on exit either way.

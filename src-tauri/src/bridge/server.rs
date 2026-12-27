@@ -144,10 +144,17 @@ pub fn process(app: &AppHandle, raw: &[u8]) -> Zeroizing<Vec<u8>> {
         }
         out
     });
-    match answered {
+    let out = match answered {
         Some(out) => out,
         None => bridge.bridge().handle(raw, None, now),
+    };
+    // Outside both locks: window calls go through the main thread, which may
+    // be waiting for them.
+    let attention = bridge.bridge().take_attention();
+    if let Some(a) = attention {
+        crate::surface_bridge_attention(app, a);
     }
+    out
 }
 
 /// Saves the bridge's pairings (ids, keys, counters) into the unlocked vault.

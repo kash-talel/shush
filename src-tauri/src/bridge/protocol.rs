@@ -32,6 +32,16 @@
 //! for `fill`; the request is consumed by the first answer, match or not,
 //! except a paused pairing's, which leaves it for another browser.
 //!
+//! A pairing with "ask before every fill" (issue #260) answers `fill` with
+//! `CONFIRM` and shush asks the user. `hello` reports `confirm_pending`; once it
+//! is `false` the extension sends the same `fill` again, which answers with the
+//! login (approved, once) or `DENIED`. Another login while one is waiting is
+//! `CONFIRM_BUSY`. `autotype_take` does not ask: the user just picked that login
+//! in shush.
+//!
+//! A login released after shush has not been used for [`IDLE_NOTICE_AFTER`]
+//! leaves a notice on the pairing for the user (issue #260).
+//!
 //! `fill` only ever returns the item's current password. Archived passwords
 //! are never sent to a browser: no automatic "try the old password" fallback.
 
@@ -62,6 +72,13 @@ pub const FILL_BURST: usize = 8;
 pub const FILL_WINDOW: Duration = Duration::from_secs(60);
 /// How long a Quick search auto-type request waits for the extension.
 pub const AUTOTYPE_TTL: Duration = Duration::from_secs(8);
+/// A release this long after the user last used a shush window is reported.
+pub const IDLE_NOTICE_AFTER: Duration = Duration::from_secs(30 * 60);
+/// How long a confirmation waits for the user, and how long an approval stays
+/// usable by the retried `fill`.
+pub const CONFIRM_TTL: Duration = Duration::from_secs(60);
+/// After a denial the pairing is refused without a new prompt for this long.
+pub const DENY_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 struct Envelope {
@@ -129,6 +146,59 @@ struct Autotype {
     item_id: String,
     since: Instant,
     outcome: AutotypeOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmState {
+    Waiting,
+    Approved,
+    Denied,
+}
+
+/// One "ask before every fill" request. At most one per pairing.
+struct Confirm {
+    /// What the UI answers, so a stale prompt cannot approve a newer request.
+    ticket: u64,
+    pair_id: String,
+    item_id: String,
+    /// Normalized tab origin.
+    origin: String,
+    /// When it was asked, or answered.
+    since: Instant,
+    state: ConfirmState,
+}
+
+impl Confirm {
+    fn is_live(&self, now: Instant) -> bool {
+        let ttl = match self.state {
+            ConfirmState::Denied => DENY_COOLDOWN,
+            _ => CONFIRM_TTL,
+        };
+        now.duration_since(self.since) < ttl
+    }
+}
+
+/// A confirmation waiting for the user, for the UI.
+pub struct PendingConfirm {
+    /// Passed back to [`Bridge::answer_confirm`].
+    pub ticket: u64,
+    /// The asking pairing.
+    pub pair_id: String,
+    /// The login asked for.
+    pub item_id: String,
+    /// Normalized origin of the tab.
+    pub origin: String,
+    /// Time left to answer.
+    pub seconds_left: u64,
+}
+
+/// Something the app should put in front of the user after a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attention {
+    /// A new confirmation is waiting.
+    Confirm,
+    /// A login was released while shush had been idle.
+    IdleRelease,
 }
 
 /// A login the extension offered to save, waiting for approval in shush.
@@ -234,6 +304,14 @@ pub struct Bridge {
     sealed: bool,
     /// Recent successful fills: `(pair_id, when, item_id)`, oldest first.
     recent_fills: Vec<(String, Instant, String)>,
+    /// "Ask before every fill" requests (issue #260).
+    confirms: Vec<Confirm>,
+    /// Last confirmation ticket handed out.
+    confirm_seq: u64,
+    /// When the user last used a shush window; `None` before the first time.
+    last_activity: Option<Instant>,
+    /// Set by a request, taken by the server to surface the window.
+    attention: Option<Attention>,
     /// Pairings or counters changed since the last [`Bridge::take_dirty`].
     dirty: bool,
 }
@@ -312,18 +390,136 @@ impl Bridge {
         self.pairings.iter().map(|p| p.id().to_string()).collect()
     }
 
-    /// Paired browsers for Settings: `(id, last used, paused by the throttle)`.
-    pub fn pairing_infos(&self) -> Vec<(String, Option<String>, bool)> {
-        self.pairings
+    /// Paired browsers, for Settings and the notices.
+    pub fn pairings(&self) -> &[Pairing] {
+        &self.pairings
+    }
+
+    /// The user used a shush window just now.
+    pub fn note_activity(&mut self, now: Instant) {
+        self.last_activity = Some(now);
+    }
+
+    /// What the last requests want the user to see; resets the flag.
+    pub fn take_attention(&mut self) -> Option<Attention> {
+        self.attention.take()
+    }
+
+    /// Turns "ask before every fill" on or off for a pairing.
+    pub fn set_ask_before_fill(&mut self, pair_id: &str, ask: bool) {
+        if let Some(p) = self.pairings.iter_mut().find(|p| p.id() == pair_id) {
+            if p.asks_before_fill() != ask {
+                p.set_ask_before_fill(ask);
+                self.dirty = true;
+            }
+            self.confirms.retain(|c| c.pair_id != pair_id);
+        }
+    }
+
+    /// The user read the idle-release notice.
+    pub fn dismiss_idle_notice(&mut self, pair_id: &str) {
+        if let Some(p) = self.pairings.iter_mut().find(|p| p.id() == pair_id) {
+            if p.idle_release_at().is_some() {
+                p.set_idle_release_at(None);
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Confirmations waiting for an answer.
+    pub fn pending_confirms(&self, now: Instant) -> Vec<PendingConfirm> {
+        self.confirms
             .iter()
-            .map(|p| {
-                (
-                    p.id().to_string(),
-                    p.last_used_at().map(str::to_string),
-                    p.is_paused(),
-                )
+            .filter(|c| c.state == ConfirmState::Waiting && c.is_live(now))
+            .map(|c| PendingConfirm {
+                ticket: c.ticket,
+                pair_id: c.pair_id.clone(),
+                item_id: c.item_id.clone(),
+                origin: c.origin.clone(),
+                seconds_left: CONFIRM_TTL
+                    .saturating_sub(now.duration_since(c.since))
+                    .as_secs(),
             })
             .collect()
+    }
+
+    /// The user allowed or denied a waiting fill. `false` if it expired or was
+    /// replaced.
+    pub fn answer_confirm(&mut self, ticket: u64, allow: bool, now: Instant) -> bool {
+        let Some(c) = self
+            .confirms
+            .iter_mut()
+            .find(|c| c.ticket == ticket && c.state == ConfirmState::Waiting && c.is_live(now))
+        else {
+            return false;
+        };
+        c.state = if allow {
+            ConfirmState::Approved
+        } else {
+            ConfirmState::Denied
+        };
+        c.since = now;
+        true
+    }
+
+    /// "Ask before every fill": `Ok` consumes the user's approval of exactly
+    /// this login on this origin; anything else is the error to answer.
+    fn confirm_gate(
+        &mut self,
+        i: usize,
+        item_id: &str,
+        origin: &str,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        if !self.pairings[i].asks_before_fill() {
+            return Ok(());
+        }
+        let pid = self.pairings[i].id().to_string();
+        self.confirms.retain(|c| c.is_live(now));
+        if let Some(k) = self.confirms.iter().position(|c| c.pair_id == pid) {
+            let c = &self.confirms[k];
+            let same = c.item_id == item_id && c.origin == origin;
+            match c.state {
+                ConfirmState::Denied => return Err("DENIED"),
+                ConfirmState::Waiting if same => return Err("CONFIRM"),
+                // The prompt on screen must not change under the user's cursor.
+                ConfirmState::Waiting => return Err("CONFIRM_BUSY"),
+                ConfirmState::Approved => {
+                    self.confirms.remove(k);
+                    if same {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        self.confirm_seq += 1;
+        self.confirms.push(Confirm {
+            ticket: self.confirm_seq,
+            pair_id: pid,
+            item_id: item_id.to_string(),
+            origin: origin.to_string(),
+            since: now,
+            state: ConfirmState::Waiting,
+        });
+        self.attention = Some(Attention::Confirm);
+        Err("CONFIRM")
+    }
+
+    /// Bookkeeping for a login that is about to be sent through pairing `i`.
+    fn released(&mut self, i: usize, now: Instant) {
+        let idle = self
+            .last_activity
+            .is_some_and(|t| now.duration_since(t) >= IDLE_NOTICE_AFTER);
+        let p = &mut self.pairings[i];
+        p.mark_used();
+        if idle {
+            // Raise the window once; an unread notice is only brought up to date.
+            if p.idle_release_at().is_none() {
+                self.attention.get_or_insert(Attention::IdleRelease);
+            }
+            p.set_idle_release_at(p.last_used_at().map(str::to_string));
+        }
+        self.dirty = true;
     }
 
     /// The user confirmed in shush that a paused pairing may fill again.
@@ -372,6 +568,7 @@ impl Bridge {
         let before = self.pairings.len();
         self.pairings.retain(|p| p.id() != pair_id);
         self.recent_fills.retain(|(id, _, _)| id != pair_id);
+        self.confirms.retain(|c| c.pair_id != pair_id);
         self.dirty |= self.pairings.len() != before;
     }
 
@@ -406,6 +603,8 @@ impl Bridge {
         self.autotype = None;
         self.pairings.clear();
         self.recent_fills.clear();
+        self.confirms.clear();
+        self.attention = None;
         self.offer = None;
         self.sealed = true;
         self.dirty = false;
@@ -559,6 +758,7 @@ impl Bridge {
                     "paired": paired.is_some(),
                     "pairing_nonce": nonce,
                     "autotype_pending": self.autotype_waiting(now),
+                    "confirm_pending": !self.pending_confirms(now).is_empty(),
                 }))
             }
             Request::Pair { ext_nonce, proof } => {
@@ -593,10 +793,14 @@ impl Bridge {
                     return Err("ORIGIN_MISMATCH");
                 }
                 let i = paired.ok_or("NOT_PAIRED")?;
+                // Before asking: a paused pairing gets no prompt.
+                if self.pairings[i].is_paused() {
+                    return Err("PAUSED");
+                }
+                self.confirm_gate(i, id, &tab.to_string(), now)?;
                 self.throttle_fill(i, id, now)?;
                 let out = fill_answer(login);
-                self.pairings[i].mark_used();
-                self.dirty = true;
+                self.released(i, now);
                 Ok(out)
             }
             Request::AutotypeTake { tab_origin } => {
@@ -631,8 +835,7 @@ impl Bridge {
                 }
                 let out = fill_answer(login);
                 if let Some(i) = paired {
-                    self.pairings[i].mark_used();
-                    self.dirty = true;
+                    self.released(i, now);
                 }
                 set(self, AutotypeOutcome::Filled);
                 Ok(out)
@@ -664,6 +867,7 @@ impl Bridge {
                 let i = paired.ok_or("NOT_PAIRED")?;
                 let gone = self.pairings.remove(i);
                 self.recent_fills.retain(|(id, _, _)| id != gone.id());
+                self.confirms.retain(|c| c.pair_id != gone.id());
                 self.dirty = true;
                 Ok(json!({}))
             }
@@ -1001,9 +1205,9 @@ mod tests {
             Some(&v),
         );
         assert_eq!(m["ok"], true);
-        assert!(b.pairing_infos()[0].2);
+        assert!(b.pairings()[0].is_paused());
         b.resume(&e.pair_id);
-        assert!(!b.pairing_infos()[0].2);
+        assert!(!b.pairings()[0].is_paused());
         assert_eq!(fill(&mut b, &mut e, "i0", &v)["ok"], true);
     }
 
@@ -1016,12 +1220,12 @@ mod tests {
         for i in 0..=FILL_BURST {
             let _ = fill(&mut b, &mut e1, &format!("i{i}"), &v);
         }
-        assert!(b.pairing_infos()[0].2);
+        assert!(b.pairings()[0].is_paused());
         // One browser can still answer, so `bridge_autotype` asks.
         assert!(!b.all_paused());
         let t0 = Instant::now();
         let tk = b.request_autotype("i0", t0);
-        let used = b.pairing_infos()[0].1.clone();
+        let used = b.pairings()[0].last_used_at().map(str::to_string);
         let take = |b: &mut Bridge, e: &mut Ext| {
             signed(
                 b,
@@ -1035,7 +1239,7 @@ mod tests {
         assert!(!r.to_string().contains("\"pw\""));
         assert_eq!(b.autotype_outcome(tk, t0), Some(AutotypeOutcome::Waiting));
         assert_eq!(
-            b.pairing_infos()[0].1,
+            b.pairings()[0].last_used_at().map(str::to_string),
             used,
             "paused pairing not marked used"
         );
@@ -1087,8 +1291,8 @@ mod tests {
         for i in 0..=FILL_BURST {
             let _ = b.throttle_fill(1, &format!("i{i}"), later);
         }
-        assert!(b.pairing_infos()[1].2);
-        assert!(!b.pairing_infos()[0].2);
+        assert!(b.pairings()[1].is_paused());
+        assert!(!b.pairings()[0].is_paused());
         let _ = (&mut e1, &mut e2, &v);
     }
 
@@ -1105,7 +1309,10 @@ mod tests {
         assert!(stored[0].paused);
         b.on_vault_locked();
         b.load_pairings(&stored);
-        assert!(b.pairing_infos()[0].2, "a lock does not lift the pause");
+        assert!(
+            b.pairings()[0].is_paused(),
+            "a lock does not lift the pause"
+        );
         assert_eq!(fill(&mut b, &mut e, "i0", &v)["error"], "PAUSED");
         b.take_dirty();
         b.resume(&e.pair_id);
@@ -1119,11 +1326,13 @@ mod tests {
         let p: StoredPairing =
             serde_json::from_str(r#"{"id":"ab","key":"AAAA","last_counter":3}"#).unwrap();
         assert!(!p.paused && p.last_used_at.is_none());
+        assert!(!p.ask_before_fill && p.idle_release_at.is_none());
         let json = serde_json::to_string(&p).unwrap();
         assert!(
             !json.contains("paused"),
             "unpaused pairings keep the old shape"
         );
+        assert!(!json.contains("ask_before_fill") && !json.contains("idle_release_at"));
     }
 
     #[test]
@@ -1131,12 +1340,120 @@ mod tests {
         let v = many_logins(1);
         let mut b = Bridge::default();
         let mut e = paired(&mut b);
-        assert!(b.pairing_infos()[0].1.is_none());
+        assert!(b.pairings()[0].last_used_at().is_none());
         let _ = signed(&mut b, &mut e, json!({"type":"hello"}), Some(&v));
-        assert!(b.pairing_infos()[0].1.is_none(), "hello is not a use");
+        assert!(
+            b.pairings()[0].last_used_at().is_none(),
+            "hello is not a use"
+        );
         fill(&mut b, &mut e, "i0", &v);
-        assert!(b.pairing_infos()[0].1.is_some());
+        assert!(b.pairings()[0].last_used_at().is_some());
         assert!(b.export_pairings()[0].last_used_at.is_some());
+    }
+
+    fn asking(n: usize) -> (Bridge, Ext, VaultData) {
+        let mut b = Bridge::default();
+        let e = paired(&mut b);
+        b.set_ask_before_fill(&e.pair_id, true);
+        (b, e, many_logins(n))
+    }
+
+    #[test]
+    fn ask_before_fill_releases_only_after_one_approval() {
+        let (mut b, mut e, v) = asking(1);
+        assert!(b.export_pairings()[0].ask_before_fill);
+        let r = fill(&mut b, &mut e, "i0", &v);
+        assert_eq!(r["error"], "CONFIRM");
+        assert!(!r.to_string().contains("\"pw\""));
+        assert_eq!(b.take_attention(), Some(Attention::Confirm));
+        let hello = open(&mut b, json!({"type":"hello"}));
+        assert_eq!(hello["result"]["confirm_pending"], true);
+        // Retrying while unanswered neither releases nor prompts again.
+        assert_eq!(fill(&mut b, &mut e, "i0", &v)["error"], "CONFIRM");
+        assert_eq!(b.take_attention(), None);
+        let p = b.pending_confirms(Instant::now());
+        assert_eq!((p.len(), p[0].item_id.as_str()), (1, "i0"));
+        assert_eq!(p[0].origin, "https://site.test:443");
+
+        assert!(b.answer_confirm(p[0].ticket, true, Instant::now()));
+        let hello = open(&mut b, json!({"type":"hello"}));
+        assert_eq!(hello["result"]["confirm_pending"], false);
+        assert_eq!(fill(&mut b, &mut e, "i0", &v)["result"]["password"], "pw");
+        // One approval, one release.
+        assert_eq!(fill(&mut b, &mut e, "i0", &v)["error"], "CONFIRM");
+    }
+
+    #[test]
+    fn a_prompt_cannot_change_under_the_user_and_an_approval_is_for_one_login() {
+        let (mut b, mut e, v) = asking(2);
+        fill(&mut b, &mut e, "i0", &v);
+        let first = b.pending_confirms(Instant::now())[0].ticket;
+        assert_eq!(fill(&mut b, &mut e, "i1", &v)["error"], "CONFIRM_BUSY");
+        assert!(b.answer_confirm(first, true, Instant::now()));
+        // The approval of i0 does not release i1.
+        assert_eq!(fill(&mut b, &mut e, "i1", &v)["error"], "CONFIRM");
+        assert!(!b.answer_confirm(first, true, Instant::now()), "stale");
+    }
+
+    #[test]
+    fn a_denied_or_expired_confirmation_releases_nothing() {
+        let (mut b, mut e, v) = asking(2);
+        fill(&mut b, &mut e, "i0", &v);
+        let t = b.pending_confirms(Instant::now())[0].ticket;
+        assert!(b.answer_confirm(t, false, Instant::now()));
+        assert_eq!(fill(&mut b, &mut e, "i0", &v)["error"], "DENIED");
+        // No new prompt right away, not even for another login.
+        assert_eq!(fill(&mut b, &mut e, "i1", &v)["error"], "DENIED");
+        assert!(b.pending_confirms(Instant::now()).is_empty());
+
+        let (mut b, mut e, v) = asking(1);
+        fill(&mut b, &mut e, "i0", &v);
+        let t = b.pending_confirms(Instant::now())[0].ticket;
+        let late = Instant::now() + CONFIRM_TTL;
+        assert!(b.pending_confirms(late).is_empty());
+        assert!(!b.answer_confirm(t, true, late));
+    }
+
+    #[test]
+    fn turning_ask_off_or_locking_drops_the_prompt() {
+        let (mut b, mut e, v) = asking(1);
+        fill(&mut b, &mut e, "i0", &v);
+        b.set_ask_before_fill(&e.pair_id, false);
+        assert!(b.pending_confirms(Instant::now()).is_empty());
+        assert_eq!(fill(&mut b, &mut e, "i0", &v)["ok"], true);
+
+        let (mut b, mut e, v) = asking(1);
+        fill(&mut b, &mut e, "i0", &v);
+        let stored = b.export_pairings();
+        b.on_vault_locked();
+        b.load_pairings(&stored);
+        assert!(b.pending_confirms(Instant::now()).is_empty());
+        assert!(b.pairings()[0].asks_before_fill(), "kept across a lock");
+    }
+
+    #[test]
+    fn a_release_after_shush_sat_idle_leaves_a_notice_once() {
+        let v = many_logins(2);
+        let mut b = Bridge::default();
+        let mut e = paired(&mut b);
+        fill(&mut b, &mut e, "i0", &v);
+        assert_eq!(b.take_attention(), None, "no activity recorded yet");
+        b.note_activity(Instant::now());
+        fill(&mut b, &mut e, "i0", &v);
+        assert!(b.pairings()[0].idle_release_at().is_none(), "in use");
+
+        let Some(long_ago) = Instant::now().checked_sub(IDLE_NOTICE_AFTER) else {
+            return; // the machine booted less than IDLE_NOTICE_AFTER ago
+        };
+        b.note_activity(long_ago);
+        fill(&mut b, &mut e, "i0", &v);
+        assert_eq!(b.take_attention(), Some(Attention::IdleRelease));
+        assert!(b.export_pairings()[0].idle_release_at.is_some());
+        fill(&mut b, &mut e, "i1", &v);
+        assert_eq!(b.take_attention(), None, "raised once while unread");
+
+        b.dismiss_idle_notice(&e.pair_id);
+        assert!(b.export_pairings()[0].idle_release_at.is_none());
     }
 
     #[test]

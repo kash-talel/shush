@@ -13,6 +13,10 @@ import { concat, hmac } from "./spake2.js";
 const HOST = "com.shush.vault";
 const VERSION = 1;
 const TIMEOUT_MS = 15000;
+// "Ask before every fill": how long to wait for the answer in shush. Shorter
+// than shush's own 60 s, so an ignored prompt is not asked a second time.
+const CONFIRM_WAIT_MS = 55000;
+const CONFIRM_POLL_MS = 1000;
 const enc = new TextEncoder();
 
 // ---- encoding helpers ---------------------------------------------------------
@@ -230,10 +234,40 @@ async function matches(tab) {
   return call("match", { tab_origin: origin });
 }
 
+// Waiting fills, so a second click joins the first instead of asking again.
+const filling = new Map();
+
 async function fill(tab, id) {
   const origin = tabOrigin(tab);
   if (!origin) throw new BridgeError("BAD_ORIGIN");
-  return call("fill", { id, tab_origin: origin });
+  const key = JSON.stringify([tab.id, origin, id]);
+  let run = filling.get(key);
+  if (!run) {
+    run = confirmedFill({ id, tab_origin: origin }).finally(() => filling.delete(key));
+    filling.set(key, run);
+  }
+  return run;
+}
+
+/**
+ * `fill`, waiting while shush asks the user (`CONFIRM`). Polls the unsigned
+ * `hello` so that waiting costs no counter and no vault write, then sends the
+ * same `fill` once more.
+ */
+async function confirmedFill(fields) {
+  try {
+    return await call("fill", fields);
+  } catch (e) {
+    if (e.code !== "CONFIRM") throw e;
+  }
+  const deadline = Date.now() + CONFIRM_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, CONFIRM_POLL_MS));
+    const hello = await call("hello", {}, { open: true });
+    if (hello.locked) throw new BridgeError("LOCKED");
+    if (!hello.confirm_pending) return call("fill", fields);
+  }
+  throw new BridgeError("CONFIRM_TIMEOUT");
 }
 
 // ---- auto-type from shush Quick search (issue #155) ------------------------------

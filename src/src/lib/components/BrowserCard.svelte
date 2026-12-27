@@ -5,6 +5,7 @@
     bridgeRejectSave,
     bridgeResumePairing,
     bridgeRevoke,
+    bridgeSetAskBeforeFill,
     bridgeStartPairing,
     bridgeState,
     browserSupportStatus,
@@ -137,6 +138,20 @@
             </span>
             <button type="button" class="key-steel h-7 px-2 text-[11px] text-ruby!" disabled={busy} onclick={() => run(() => bridgeRevoke(p.id))}>REVOKE</button>
           </span>
+          <label class="flex items-center gap-2 text-[11px] text-zinc-400">
+            <input
+              type="checkbox"
+              checked={p.ask_before_fill}
+              disabled={busy}
+              onchange={async (e) => {
+                const box = e.currentTarget;
+                await run(() => bridgeSetAskBeforeFill(p.id, box.checked));
+                // A refused change leaves the list as it was: show the real state.
+                box.checked = info?.pairings.find((x) => x.id === p.id)?.ask_before_fill ?? false;
+              }}
+            />
+            Ask before every fill
+          </label>
           {#if p.paused}
             <span class="flex items-start gap-1.5 text-caution" role="alert">
               <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
