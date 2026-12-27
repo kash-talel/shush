@@ -753,7 +753,12 @@ fn parse_secret_frame<M: serde::de::DeserializeOwned>(
         ));
     };
     let result = split_secret_frame::<M>(bytes.as_slice(), n);
-    os::memory::wipe_ipc_buffer(bytes);
+    // SAFETY: `result` owns its data (locked copies and `DeserializeOwned`
+    // metadata), and only this command reads its request body.
+    #[allow(unsafe_code)] // Caller contract of the wipe; see SAFETY above.
+    unsafe {
+        os::memory::wipe_ipc_buffer(bytes)
+    };
     result
 }
 
@@ -1312,76 +1317,84 @@ struct ParsedUnlockRequest {
     vault_id: Option<String>,
 }
 
+fn split_unlock_frame(slice: &[u8]) -> Result<ParsedUnlockRequest, CmdError> {
+    if slice.is_empty() {
+        return Err(CmdError::new("INVALID_INPUT", "Unlock payload is empty."));
+    }
+    let flags = slice[0];
+    let mut off = 1;
+
+    let vault_id = if (flags & 1) != 0 {
+        if slice.len() < off + 2 {
+            return Err(CmdError::new(
+                "INVALID_INPUT",
+                "Truncated vault_id in unlock payload.",
+            ));
+        }
+        let len = u16::from_le_bytes([slice[off], slice[off + 1]]) as usize;
+        off += 2;
+        if slice.len() < off + len {
+            return Err(CmdError::new(
+                "INVALID_INPUT",
+                "Truncated vault_id string in unlock payload.",
+            ));
+        }
+        let s = std::str::from_utf8(&slice[off..off + len])
+            .map_err(|_| CmdError::new("INVALID_INPUT", "Invalid UTF-8 in vault_id."))?
+            .to_string();
+        off += len;
+        Some(s)
+    } else {
+        None
+    };
+
+    let keyfile_path = if (flags & 2) != 0 {
+        if slice.len() < off + 2 {
+            return Err(CmdError::new(
+                "INVALID_INPUT",
+                "Truncated keyfile_path in unlock payload.",
+            ));
+        }
+        let len = u16::from_le_bytes([slice[off], slice[off + 1]]) as usize;
+        off += 2;
+        if slice.len() < off + len {
+            return Err(CmdError::new(
+                "INVALID_INPUT",
+                "Truncated keyfile_path string in unlock payload.",
+            ));
+        }
+        let s = std::str::from_utf8(&slice[off..off + len])
+            .map_err(|_| CmdError::new("INVALID_INPUT", "Invalid UTF-8 in keyfile_path."))?
+            .to_string();
+        off += len;
+        Some(s)
+    } else {
+        None
+    };
+
+    let pw_slice = &slice[off..];
+    let password = os::memory::LockedBytes::from_slice(pw_slice);
+
+    Ok(ParsedUnlockRequest {
+        password,
+        keyfile_path,
+        vault_id,
+    })
+}
+
 fn parse_unlock_request(body: &tauri::ipc::InvokeBody) -> Result<ParsedUnlockRequest, CmdError> {
     match body {
         tauri::ipc::InvokeBody::Raw(bytes) => {
-            let slice = bytes.as_slice();
-            if slice.is_empty() {
-                return Err(CmdError::new("INVALID_INPUT", "Unlock payload is empty."));
-            }
-            let flags = slice[0];
-            let mut off = 1;
-
-            let vault_id = if (flags & 1) != 0 {
-                if slice.len() < off + 2 {
-                    return Err(CmdError::new(
-                        "INVALID_INPUT",
-                        "Truncated vault_id in unlock payload.",
-                    ));
-                }
-                let len = u16::from_le_bytes([slice[off], slice[off + 1]]) as usize;
-                off += 2;
-                if slice.len() < off + len {
-                    return Err(CmdError::new(
-                        "INVALID_INPUT",
-                        "Truncated vault_id string in unlock payload.",
-                    ));
-                }
-                let s = std::str::from_utf8(&slice[off..off + len])
-                    .map_err(|_| CmdError::new("INVALID_INPUT", "Invalid UTF-8 in vault_id."))?
-                    .to_string();
-                off += len;
-                Some(s)
-            } else {
-                None
+            let result = split_unlock_frame(bytes.as_slice());
+            // Wiped on every outcome, so a rejected frame leaves no password
+            // behind either (issue #59).
+            // SAFETY: `result` owns its data, and only this command reads its
+            // request body.
+            #[allow(unsafe_code)] // Caller contract of the wipe; see SAFETY above.
+            unsafe {
+                os::memory::wipe_ipc_buffer(bytes)
             };
-
-            let keyfile_path = if (flags & 2) != 0 {
-                if slice.len() < off + 2 {
-                    return Err(CmdError::new(
-                        "INVALID_INPUT",
-                        "Truncated keyfile_path in unlock payload.",
-                    ));
-                }
-                let len = u16::from_le_bytes([slice[off], slice[off + 1]]) as usize;
-                off += 2;
-                if slice.len() < off + len {
-                    return Err(CmdError::new(
-                        "INVALID_INPUT",
-                        "Truncated keyfile_path string in unlock payload.",
-                    ));
-                }
-                let s = std::str::from_utf8(&slice[off..off + len])
-                    .map_err(|_| CmdError::new("INVALID_INPUT", "Invalid UTF-8 in keyfile_path."))?
-                    .to_string();
-                off += len;
-                Some(s)
-            } else {
-                None
-            };
-
-            let pw_slice = &slice[off..];
-            let password = os::memory::LockedBytes::from_slice(pw_slice);
-
-            // Wiping Tauri's InvokeBody::Raw buffer immediately ensures no plaintext
-            // master password remains in Tauri's intermediate heap (issue #59).
-            os::memory::wipe_ipc_buffer(bytes);
-
-            Ok(ParsedUnlockRequest {
-                password,
-                keyfile_path,
-                vault_id,
-            })
+            result
         }
         tauri::ipc::InvokeBody::Json(val) => {
             #[derive(serde::Deserialize)]
@@ -4539,15 +4552,22 @@ mod tests {
         struct M {
             a: u8,
         }
-        let body =
-            tauri::ipc::InvokeBody::Raw(frame(r#"{"a":7}"#, &[b"one", "pässword".as_bytes()]));
+        let raw = frame(r#"{"a":7}"#, &[b"one", "pässword".as_bytes()]);
+        let len = raw.len();
+        let body = tauri::ipc::InvokeBody::Raw(raw);
         let (m, s) = parse_secret_frame::<M>(&body, 2).unwrap();
         assert_eq!(m.a, 7);
         assert_eq!(s[0].as_slice(), b"one");
         assert_eq!(s[1].as_slice(), "pässword".as_bytes());
-        let tauri::ipc::InvokeBody::Raw(raw) = &body else {
-            unreachable!()
+        assert_wiped(&body, len);
+    }
+
+    /// Checks the length too, so an emptied buffer cannot pass as wiped.
+    fn assert_wiped(body: &tauri::ipc::InvokeBody, len: usize) {
+        let tauri::ipc::InvokeBody::Raw(raw) = body else {
+            panic!("Expected Raw body")
         };
+        assert_eq!(raw.len(), len);
         assert!(raw.iter().all(|b| *b == 0), "IPC buffer must be wiped");
     }
 
@@ -4560,14 +4580,18 @@ mod tests {
         trailing.push(0);
         let truncated = ok[..ok.len() - 1].to_vec();
         for raw in [trailing, truncated, vec![], vec![9, 9, 9, 9, 1]] {
+            let len = raw.len();
             let body = tauri::ipc::InvokeBody::Raw(raw);
             assert!(parse_secret_frame::<M>(&body, 1).is_err());
+            assert_wiped(&body, len);
         }
         let json = tauri::ipc::InvokeBody::Json(serde_json::json!({"password": "x"}));
         assert!(parse_secret_frame::<M>(&json, 1).is_err());
         // Too few secrets in the frame.
-        let body = tauri::ipc::InvokeBody::Raw(frame("{}", &[b"x"]));
+        let len = ok.len();
+        let body = tauri::ipc::InvokeBody::Raw(ok);
         assert!(parse_secret_frame::<M>(&body, 2).is_err());
+        assert_wiped(&body, len);
     }
 
     /// Passwords reach commands only through a raw frame (issues #115, #252):
@@ -5202,6 +5226,22 @@ mod tests {
         } else {
             panic!("Expected Raw body");
         }
+    }
+
+    #[test]
+    fn parse_unlock_request_rejected_payload_wipes_buffer() {
+        // flags: vault_id, with a length that runs past the end of the frame.
+        let mut raw = vec![1u8, 0xff, 0xff];
+        raw.extend_from_slice(b"super-secret-password-123");
+        let len = raw.len();
+        let body = tauri::ipc::InvokeBody::Raw(raw);
+        assert!(parse_unlock_request(&body).is_err());
+
+        let tauri::ipc::InvokeBody::Raw(wiped) = body else {
+            panic!("Expected Raw body");
+        };
+        assert_eq!(wiped.len(), len);
+        assert!(wiped.iter().all(|&b| b == 0), "Raw buffer must be wiped");
     }
 
     #[test]
