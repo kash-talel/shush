@@ -29,6 +29,8 @@ pub const MAX_HISTORY: usize = 50;
 pub const TOMBSTONE_TTL_DAYS: u64 = 365;
 /// Most tombstones kept; the oldest are dropped first (bounded payload).
 pub const MAX_TOMBSTONES: usize = 10_000;
+/// Cap on [`VaultData::foreign_identity_keys`]; see `adopt_identity_keys`.
+pub(super) const MAX_FOREIGN_IDENTITY_KEYS: usize = 16;
 
 /// Item type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +240,17 @@ fn key_from_hex(s: &str) -> Option<Zeroizing<[u8; 32]>> {
         key[i] = (hi * 16 + lo) as u8;
     }
     Some(key)
+}
+
+/// Keyed digest of a login identity (issue #138): hex
+/// `HMAC-SHA256(identity_key, host || 0x00 || lower(username))`.
+fn identity_digest(key: &[u8; 32], host: &str, username: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let mut m = Hmac::<sha2::Sha256>::new_from_slice(key).expect("any key length");
+    m.update(host.as_bytes());
+    m.update(&[0]);
+    m.update(username.trim().to_ascii_lowercase().as_bytes());
+    to_hex(&m.finalize().into_bytes())
 }
 
 /// Random UUID v4 (RFC 9562) from the OS CSPRNG.
@@ -556,18 +569,12 @@ impl VaultData {
     /// Removes an item and leaves a tombstone, so a later merge of an older
     /// backup (or a sync peer) cannot bring it back (issue #19).
     pub fn delete_item(&mut self, id: &str) -> Result<(), ItemError> {
-        let login = self.items.iter().find_map(|i| match i {
-            VaultItem::Login(l) if l.base.id == id => {
-                Some((canonical_host(&l.url), l.username.clone()))
-            }
-            _ => None,
-        });
+        let identity = self.item_identity(id);
         let before = self.items.len();
         self.items.retain(|i| base(i).id != id);
         if self.items.len() == before {
             return Err(ItemError::NotFound);
         }
-        let identity = login.and_then(|(h, u)| self.identity_digest(&h, &u, true));
         let now = now_rfc3339();
         let clock = self.next_hlc();
         self.tombstones.retain(|t| t.id != id);
@@ -582,60 +589,92 @@ impl VaultData {
         Ok(())
     }
 
-    /// Keyed digest of a login identity (issue #138): hex
-    /// `HMAC-SHA256(identity_key, host || 0x00 || lower(username))`. `None`
-    /// without a host, or without a key when `create` is false.
-    fn identity_digest(&mut self, host: &str, username: &str, create: bool) -> Option<String> {
-        use hmac::{Hmac, Mac};
+    /// Digest of the login `id` under this vault's own key, creating the key
+    /// if needed. `None` if there is no such login or it has no host.
+    pub(super) fn item_identity(&mut self, id: &str) -> Option<String> {
+        let (host, username) = self.items.iter().find_map(|i| match i {
+            VaultItem::Login(l) if l.base.id == id => {
+                Some((canonical_host(&l.url), l.username.as_str()))
+            }
+            _ => None,
+        })?;
         if host.is_empty() {
             return None;
         }
         let key = match key_from_hex(&self.identity_key) {
             Some(k) => k,
-            None if create => {
+            None => {
                 let mut k = Zeroizing::new([0u8; 32]);
                 fill_random(&mut k[..]).expect("OS RNG unavailable");
                 self.identity_key.zeroize();
                 self.identity_key = to_hex(&k[..]);
                 k
             }
-            None => return None,
         };
-        let mut m = Hmac::<sha2::Sha256>::new_from_slice(&key[..]).expect("any key length");
-        drop(key);
-        m.update(host.as_bytes());
-        m.update(&[0]);
-        m.update(username.trim().to_ascii_lowercase().as_bytes());
-        Some(to_hex(&m.finalize().into_bytes()))
+        Some(identity_digest(&key, &host, username))
     }
 
-    /// Takes over another copy of this vault's identity key (a restored
-    /// backup or a sync peer) when this one has none yet, so the deleted-login
-    /// digests in tombstones copied from it still match (issue #138).
-    pub fn adopt_identity_key(&mut self, other: &VaultData) {
-        if key_from_hex(&self.identity_key).is_none() && key_from_hex(&other.identity_key).is_some()
-        {
-            self.identity_key.zeroize();
-            self.identity_key = other.identity_key.clone();
+    /// Remembers the identity keys of another vault (a restored backup or a
+    /// sync peer), so the deleted-login digests in tombstones copied from it
+    /// still match (issues #138, #256). A vault with no key of its own takes
+    /// the other's; otherwise its own stays and the other's are kept beside it.
+    ///
+    /// The other vault's own key always gets a place, as the newest. Keys it
+    /// only learnt elsewhere fill free places and never push out a held one.
+    pub fn adopt_identity_keys(&mut self, other: &VaultData) {
+        let direct = &other.identity_key;
+        if key_from_hex(direct).is_some() && *direct != self.identity_key {
+            if key_from_hex(&self.identity_key).is_none() {
+                self.identity_key.zeroize();
+                self.identity_key = direct.clone();
+            } else {
+                let keys = &mut self.foreign_identity_keys;
+                if let Some(i) = keys.iter().position(|k| k == direct) {
+                    keys.remove(i).zeroize();
+                }
+                while keys.len() >= MAX_FOREIGN_IDENTITY_KEYS {
+                    keys.remove(0).zeroize();
+                }
+                keys.push(direct.clone());
+            }
         }
+        // Newest first, each put at the front: the first to be evicted later.
+        for key in other.foreign_identity_keys.iter().rev() {
+            if self.foreign_identity_keys.len() >= MAX_FOREIGN_IDENTITY_KEYS {
+                break;
+            }
+            if key_from_hex(key).is_some()
+                && *key != self.identity_key
+                && !self.foreign_identity_keys.contains(key)
+            {
+                self.foreign_identity_keys.insert(0, key.clone());
+            }
+        }
+    }
+
+    /// Whether this vault holds any usable identity key, so that the digests
+    /// in its tombstones can be matched by a vault that adopts its keys.
+    pub(super) fn has_identity_key(&self) -> bool {
+        std::iter::once(&self.identity_key)
+            .chain(&self.foreign_identity_keys)
+            .any(|k| key_from_hex(k).is_some())
     }
 
     /// Whether a login with this canonical host and username was deleted
     /// from this vault (matched by keyed digest, issue #138).
     pub fn is_login_deleted(&self, host: &str, username: &str) -> bool {
-        if self.tombstones.iter().all(|t| t.identity.is_none()) {
+        if host.is_empty() || self.tombstones.iter().all(|t| t.identity.is_none()) {
             return false;
         }
-        // Digest needs `&mut` only to create a key; work on a throwaway view.
-        let mut probe = Self::new();
-        probe.identity_key = self.identity_key.clone();
-        match probe.identity_digest(host, username, false) {
-            Some(d) => self
-                .tombstones
-                .iter()
-                .any(|t| t.identity.as_deref() == Some(&d)),
-            None => false,
-        }
+        let digests: Vec<String> = std::iter::once(&self.identity_key)
+            .chain(&self.foreign_identity_keys)
+            .filter_map(|k| key_from_hex(k))
+            .map(|k| identity_digest(&k, host, username))
+            .collect();
+        self.tombstones
+            .iter()
+            .filter_map(|t| t.identity.as_ref())
+            .any(|d| digests.contains(d))
     }
 
     /// Issues the next hybrid logical clock value for a local change.

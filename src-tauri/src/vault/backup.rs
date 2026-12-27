@@ -243,11 +243,13 @@ pub fn apply(current: &mut VaultData, manifest: &Manifest, mode: ImportMode) -> 
             current.folders = manifest.vault_data.folders.clone();
             current.settings = manifest.vault_data.settings.clone();
             // Keep both sides' deletion history, minus what was just restored.
-            // The backup's deleted-login digests need its key (issue #138).
-            current.adopt_identity_key(&manifest.vault_data);
+            // The backup's deleted-login digests need its keys (issues #138, #256).
+            current.adopt_identity_keys(&manifest.vault_data);
             for t in &manifest.vault_data.tombstones {
-                if !current.is_tombstoned(&t.id) {
-                    current.tombstones.push(t.clone());
+                match current.tombstones.iter_mut().find(|c| c.id == t.id) {
+                    None => current.tombstones.push(t.clone()),
+                    Some(c) if c.identity.is_none() => c.identity = t.identity.clone(),
+                    Some(_) => {}
                 }
             }
             let restored = &current.items;

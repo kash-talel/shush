@@ -33,6 +33,11 @@ pub struct VaultData {
     /// tombstones (issue #138). Empty until the first login is deleted.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub identity_key: String,
+    /// Identity keys of other vaults whose tombstones may have been copied
+    /// here by a restore or a sync peer (issue #256). Only used to match
+    /// digests; new ones are always made with `identity_key`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_identity_keys: Vec<String>,
     /// Browser-extension pairings (issue #52). Inside the encrypted payload so
     /// revocations and replay counters survive restarts. Absent in older vaults.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -154,6 +159,7 @@ impl VaultData {
             settings: VaultSettings::default(),
             tombstones: Vec::new(),
             identity_key: String::new(),
+            foreign_identity_keys: Vec::new(),
             browser_pairings: Vec::new(),
             device_id: String::new(),
             last_hlc: None,
