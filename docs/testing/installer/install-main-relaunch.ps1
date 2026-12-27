@@ -46,12 +46,13 @@ function Stop-InstallProcs($dir) {
     return $true
 }
 function Get-Installed { return $installed }
+function Wait-Installer($exe) { return $Fail -ne 'installer-busy' }
 function Start-Sleep { }
 function Copy-Item { if ($Fail -eq 'backup') { throw 'boom: backup' } }
 function Start-Process {
     param($FilePath, $ArgumentList, $WindowStyle, [switch]$Wait, [switch]$PassThru)
     if ($FilePath -eq $setup.FullName) {
-        if ($Fail -eq 'installer-throws') { throw 'boom: installer' }
+        if ($Fail -in 'installer-throws', 'installer-busy') { throw 'boom: installer' }
         return [pscustomobject]@{ ExitCode = $(if ($Fail -eq 'installer-exit') { 1 } else { 0 }) }
     }
     if ($FilePath -eq 'powershell') { return [pscustomobject]@{ ExitCode = 0 } }
@@ -83,6 +84,7 @@ try {
     Check 'closing fails: relaunch' @('-Fail', 'close', '-CloseApp') 1 1 'boom: close'
     Check 'installer exit code: relaunch once' @('-Fail', 'installer-exit', '-CloseApp', '-Launch') 1 1 'installer exited with code 1'
     Check 'installer cannot start: relaunch' @('-Fail', 'installer-throws', '-CloseApp') 1 1 'boom: installer'
+    Check 'installer still running (Ctrl+C): no launch' @('-Fail', 'installer-busy', '-CloseApp') 0 1 'installer is still running'
     Check 'post-install check fails: relaunch' @('-Fail', 'stale-exe', '-CloseApp') 1 1 'is older than this build'
     Check 'failed relaunch keeps the first error' @('-Fail', 'relaunch-too', '-CloseApp') 1 1 'boom: backup'
     Check 'app was not running, no -Launch: stays closed' @('-Fail', 'backup', '-NotRunning') 0 1 'boom: backup'

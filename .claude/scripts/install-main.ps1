@@ -91,6 +91,19 @@ function Stop-InstallProcs([string]$dir) {
     return (Get-InstallProcs $dir).Count -eq 0
 }
 
+# Ctrl+C ends this script's wait but not the installer itself. Wait until it is gone (up to $seconds);
+# $false when it still runs, because starting shush then would lock the exe it is replacing.
+function Wait-Installer([string]$exe, [int]$seconds = 120) {
+    $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+    if (Get-Process -Name $name -ErrorAction SilentlyContinue) { Note 'waiting for the installer to finish' }
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while (Get-Process -Name $name -ErrorAction SilentlyContinue) {
+        if ((Get-Date) -ge $deadline) { return $false }
+        Start-Sleep -Milliseconds 250
+    }
+    return $true
+}
+
 $installed = Get-Installed
 $last = Get-LastInstall
 
@@ -288,10 +301,15 @@ try {
     if ($Launch) { Start-Process -FilePath $after.Exe }
 }
 finally {
-    if (-not $completed -and ($Launch -or $closedApp) -and $installed -and (Test-Path -LiteralPath $installed.Exe) -and -not (Get-RunningApp $installed.Dir)) {
-        Note 'install did not complete; relaunching shush'
-        # A failed relaunch must not replace the error that brought us here.
-        try { Start-Process -FilePath $installed.Exe }
-        catch { Note "could not relaunch $($installed.Exe): $($_.Exception.Message)" }
+    if (-not $completed -and ($Launch -or $closedApp) -and $installed) {
+        if (-not (Wait-Installer $setup.FullName)) {
+            Note 'the installer is still running; start shush yourself once it has finished'
+        }
+        elseif ((Test-Path -LiteralPath $installed.Exe) -and -not (Get-RunningApp $installed.Dir)) {
+            Note 'install did not complete; relaunching shush'
+            # A failed relaunch must not replace the error that brought us here.
+            try { Start-Process -FilePath $installed.Exe }
+            catch { Note "could not relaunch $($installed.Exe): $($_.Exception.Message)" }
+        }
     }
 }
