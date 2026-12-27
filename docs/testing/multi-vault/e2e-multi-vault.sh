@@ -108,8 +108,6 @@ check "removal asks for a second click" "$body.includes('Click again to remove')
 $D click "text:Click again to remove" >/dev/null
 waitfor "$slots.length === 2"
 [ -f usb/copy.shush ] && ok "file kept after removing from list" || bad "copy.shush gone"
-pid=$($D eval "window.__TAURI_INTERNALS__.invoke('list_vaults').then(l => l.vaults.find(v => v.is_default).id)" | tr -d '"')
-r=$(invoke "'forget_vault', {id: '$pid'}"); [ "$r" = "DEFAULT_VAULT_PINNED" ] && ok "default vault cannot be removed from list" || bad "got $r"
 
 echo "--- guarded delete"
 $D click "text:Work USB" >/dev/null; waitfor "$disc.includes('disc-violet')"
@@ -139,6 +137,9 @@ grep -q 'Work USB' e2e/vaults.json && bad "deleted vault still listed" || ok "de
 unlockwith "$A"
 check "remaining vault still opens" "!!document.querySelector('nav[aria-label=\"Vault sections\"]')"
 lockapp
+# Only now is no other vault reachable, which is when the default one is pinned.
+pid=$($D eval "window.__TAURI_INTERNALS__.invoke('list_vaults').then(l => l.vaults.find(v => v.is_default).id)" | tr -d '"')
+r=$(invoke "'forget_vault', {id: '$pid'}"); [ "$r" = "DEFAULT_VAULT_PINNED" ] && ok "default vault cannot be removed from list" || bad "got $r"
 
 echo "=== $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
