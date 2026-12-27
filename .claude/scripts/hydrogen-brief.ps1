@@ -12,7 +12,8 @@
 # Usage:  powershell -NoProfile -File .claude/scripts/hydrogen-brief.ps1 -Number <issue> [-TimeoutMinutes 6] [-Refresh] [-Prefetch]
 # Exit:   0 brief printed   7 unavailable (one line saying why; carry on without it)
 # -Prefetch (the /issue dispatcher): fill the cache but print only one fixed line, "...: ready" or
-# "...: unavailable", never the brief or a reason that could carry model text. The dispatcher runs
+# "...: unavailable (<code>)" with code limit, timeout, withheld or error, never the brief or a reason
+# that could carry model text. The dispatcher runs
 # with every tool on the owner's checkout, so text shaped by an issue body must not reach it; the
 # worker then gets the brief from the cache in seconds.
 # Run it in the foreground with a 10-minute tool timeout: it takes about 2-4 minutes when not cached.
@@ -31,7 +32,16 @@ if (-not $Model) { $Model = [string]$Project.models.brief }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)   # gh and issue-brief speak UTF-8
 $utf8 = New-Object Text.UTF8Encoding($false)
 function Out-Unavailable([string]$why) {
-    if ($Prefetch) { Write-Output "HYDROGEN BRIEF #${Number}: unavailable"; exit 7 }
+    if ($Prefetch) {
+        # Only these fixed words leave: $why can hold text from agy, so it is matched from its start.
+        $code = switch -Regex ($why) {
+            '^agy limit reached' { 'limit'; break }
+            '^no answer within ' { 'timeout'; break }
+            '^answer held back ' { 'withheld'; break }
+            default { 'error' }
+        }
+        Write-Output "HYDROGEN BRIEF #${Number}: unavailable ($code)"; exit 7
+    }
     Write-Output "HYDROGEN BRIEF #${Number}: unavailable: $why. Carry on without it."; exit 7
 }
 trap { Out-Unavailable $_.Exception.Message }

@@ -9,11 +9,12 @@
 #
 # Usage:  powershell -NoProfile -File .claude/scripts/review-level.ps1 -Pr <number> [-Issue <number>]
 #         -Issue: the issue the dispatcher named; checked together with the PR's own references.
-# Output: one line, `LEVEL: high|medium (<reason>)`. Exit 0.
+# Output: one line, `LEVEL: high|medium (<reason>)`, ending in the level= field to copy into the
+#         review-score comment. Exit 0.
 
 param([Parameter(Mandatory = $true)][int]$Pr, [int]$Issue = 0)
 
-trap { Write-Output "LEVEL: high (could not decide: $($_.Exception.Message))"; exit 0 }
+trap { Write-Output "LEVEL: high (could not decide: $($_.Exception.Message)); score field: level=high"; exit 0 }
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Policy.ps1')
 $trusted = @('OWNER', 'MEMBER', 'COLLABORATOR')   # public repo: only their comments count
@@ -28,7 +29,7 @@ if ($Issue -gt 0) { $nums += $Issue }
 $nums += @($p.closingIssuesReferences | ForEach-Object { [int]$_.number })
 $nums += @([regex]::Matches([string]$p.title, '#(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
 $nums = @($nums | Where-Object { $_ -gt 0 -and $_ -ne $Pr } | Select-Object -Unique)
-if ($nums.Count -eq 0) { Write-Output 'LEVEL: high (no linked issue to check)'; exit 0 }
+if ($nums.Count -eq 0) { Write-Output 'LEVEL: high (no linked issue to check); score field: level=high'; exit 0 }
 $issues = @(foreach ($n in $nums) {
     # The issues endpoint also answers for a PR number, so a #N that is a PR is checked too.
     $i = (& gh api "repos/{owner}/{repo}/issues/$n") | ConvertFrom-Json
@@ -50,5 +51,6 @@ if (-not $risk -and $fp.Count -gt 0) {
     if ($LASTEXITCODE -ne 0 -or $d.Count -eq 0) { throw 'scorecard failed' }
     $score = ([string]$d[-1]).Trim()
 }
-Write-Output "LEVEL: $(Get-ReviewLevel $risk ($fp.Count -gt 0) $score (Get-Random -Maximum $ReviewSpotCheckOneIn))"
+$level = [string](Get-ReviewLevel $risk ($fp.Count -gt 0) $score (Get-Random -Maximum $ReviewSpotCheckOneIn))
+Write-Output "LEVEL: $level; score field: level=$(($level -split '\s')[0])"
 exit 0

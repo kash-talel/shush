@@ -7,10 +7,20 @@
 
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 
+# Runs a native command (git, gh) and returns its stdout lines, with stderr dropped. Windows
+# PowerShell 5.1 turns any stderr line into a terminating error under $ErrorActionPreference =
+# 'Stop' even with 2>$null (nerd#3: a gh notice or a git LF->CRLF warning crashed the script), so
+# the preference is 'Continue' for the call only. Callers still check $LASTEXITCODE.
+# The odd names: the script block sees these locals, and must not pick one up by accident.
+function Invoke-Quiet([scriptblock]$quietCommand) {
+    $quietOld = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $quietCommand 2>$null } finally { $ErrorActionPreference = $quietOld }
+}
+
 function Get-ProjectRoot {
-    $top = (& git -C $PSScriptRoot rev-parse --show-toplevel 2>$null)
+    $top = Invoke-Quiet { git -C $PSScriptRoot rev-parse --show-toplevel }
     if ($LASTEXITCODE -ne 0 -or -not $top) { throw 'Project: not inside a git repository' }
-    return $top.Trim()
+    return ([string]$top).Trim()
 }
 
 function Read-ProjectConfig {
@@ -22,7 +32,9 @@ function Read-ProjectConfig {
     }
     if ([string]$cfg.id -notmatch '^[a-z0-9-]+$') { throw "Project: id '$($cfg.id)' must be lowercase letters, digits and dashes" }
 
+    $defaultSpecPaths = 'the specs named in .claude/project-rules.md (Specs) or CLAUDE.md, if any'
     $defaults = [ordered]@{
+        specPaths   = $defaultSpecPaths
         compatNotes = 'data files written by an earlier version'
         ciSummary   = 'the checks in .github/workflows on a clean runner'
         models      = [pscustomobject]@{ default = 'claude-sonnet-5.5'; high = 'claude-opus-5.5'; docs = 'gemini-4-hydrogen'
@@ -35,6 +47,8 @@ function Read-ProjectConfig {
     foreach ($k in $defaults.Keys) {
         if (-not ($cfg.PSObject.Properties.Name -contains $k)) { $cfg | Add-Member -NotePropertyName $k -NotePropertyValue $defaults[$k] }
     }
+    # A blank specPaths means the same as none: it must not stop the prompts from rendering.
+    if (-not ([string]$cfg.specPaths).Trim()) { $cfg.specPaths = $defaultSpecPaths }
     # models: merged per key, so a partial object never yields an empty model name.
     foreach ($p in $defaults.models.PSObject.Properties) {
         if (-not $cfg.models.($p.Name)) { $cfg.models | Add-Member -Force -NotePropertyName $p.Name -NotePropertyValue $p.Value }
@@ -45,10 +59,14 @@ function Read-ProjectConfig {
         sensitivePrefixes = @('.github/', '.claude/', 'CLAUDE.md'); highRiskLabels = @('severity:critical', 'severity:high')
         highRiskTitleWords = @('Security', 'Release', 'CI', 'Pipeline')
         highRiskPrefixes = @('.github/', '.claude/scripts/', '.claude/agents/', '.claude/skills/issue/', '.claude/settings', '.claude/project.json')
-        opusLabels = @(); spotCheckOneIn = 4
+        opusLabels = @(); spotCheckOneIn = 4; firstPassUnavailable = 'merge'
     }
     foreach ($k in $reviewDefaults.Keys) {
         if (-not ($cfg.review.PSObject.Properties.Name -contains $k)) { $cfg.review | Add-Member -NotePropertyName $k -NotePropertyValue $reviewDefaults[$k] }
+    }
+    # A typo must not silently mean "merge".
+    if (@('merge', 'review') -notcontains [string]$cfg.review.firstPassUnavailable) {
+        throw "Project: review.firstPassUnavailable must be 'merge' or 'review'"
     }
     # Junction folders (worktree.shared[].path, worktree.slot.path) never count as unsaved work.
     $ig = @($cfg.worktree.ignoreDirty) + @($cfg.worktree.shared | ForEach-Object { if ($_) { $_.path } })
@@ -61,7 +79,7 @@ function Read-ProjectConfig {
 $Project = Read-ProjectConfig
 
 # True for a `git status --porcelain` line that is an untracked junction/build folder named in
-# project.json worktree.ignoreDirty (e.g. "src-tauri/target"), which must not make a worktree
+# project.json worktree.ignoreDirty (e.g. "target"), which must not make a worktree
 # count as having unsaved work.
 function Test-IgnoredDirty([string]$line) {
     foreach ($p in @($Project.worktree.ignoreDirty)) {
@@ -72,16 +90,8 @@ function Test-IgnoredDirty([string]$line) {
     return $false
 }
 
-# Runs a native command (git, gh) and returns its stdout lines, with stderr dropped. Windows
-# PowerShell 5.1 turns any stderr line into a terminating error under $ErrorActionPreference =
-# 'Stop' even with 2>$null (nerd#3: a gh notice or a git LF->CRLF warning crashed the script), so
-# the preference is 'Continue' for the call only. Callers still check $LASTEXITCODE.
-function Invoke-Quiet([scriptblock]$Command) {
-    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { & $Command 2>$null } finally { $ErrorActionPreference = $old }
-}
-
-# A kit prompt file with {{key}} filled from project.json (description, compatNotes, ciSummary).
+# A kit prompt file with {{key}} filled from project.json (description, specPaths, compatNotes,
+# ciSummary).
 # An unknown {{key}} fails closed instead of reaching a model half-filled.
 function Read-ProjectTemplate([string]$Name) {
     $t = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $Name))

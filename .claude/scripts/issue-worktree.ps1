@@ -17,8 +17,8 @@
 #
 # project.json:
 #   "worktree": {
-#     "shared": [ { "path": "src/node_modules", "lockfile": "src/package-lock.json",
-#                   "ownCmd": "npm ci --no-audit --no-fund", "ownDir": "src" } ],
+#     "shared": [ { "path": "<dir>/node_modules", "lockfile": "<dir>/package-lock.json",
+#                   "ownCmd": "npm ci --no-audit --no-fund", "ownDir": "<dir>" } ],
 #     "slot":   { "path": "target", "max": 4, "pool": ".claude/build-slots",
 #                 "clearOnLease": ["e2e"], "warmMarker": "debug" },
 #     "ignoreDirty": [ extra untracked paths that never count as unsaved work ]
