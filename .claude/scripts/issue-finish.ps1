@@ -10,12 +10,19 @@
 #   ESCALATE  PR open with needs-review              -> worktrees removed, owner question shown
 #   PENDING_MERGE  PR open, reviewer APPROVE, not merged -> issue not labelled; PR ai-review -> needs-review; merge command shown
 #   BLOCKED   runner said BLOCKED                     -> issue labelled blocked + comment
-#   SETUP     runner said SETUP (or hit full build slots) -> NOT labelled (pipeline problem, not the
-#             issue's), comment + banner name the fix, so the next /issue picks the issue again
+#   SETUP     runner or reviewer said SETUP (or hit full build slots), or agy ran out of quota
+#             -> NOT labelled (pipeline problem, not the issue's), comment + banner name the fix,
+#             so the next /issue picks the issue (or its ai-review PR) again
+#   (GitHub cannot be read -> no outcome: says so, labels nothing, removes nothing)
 #   FAILED    anything else                           -> issue labelled agent-failed + comment
 # FAILED/BLOCKED worktrees are kept unless their work is fully pushed (then the PR holds it).
 # A Claude Code agent lock a finished agent left behind is released by issue-worktree.ps1 -Remove.
 # The owner removes blocked / agent-failed to let /issue pick the issue up again.
+# A PR left to the owner is merged with merge-pr.ps1 -Reviewed -Head <the commit the reviewer
+# reported>, or on GitHub when it touches review.ownerOnlyPrefixes (merge-pr.ps1 refuses those).
+# When unpushed work was kept, pushing it makes a commit nobody reviewed: back to the pr-reviewer.
+# "Try it" (DONE, ESCALATE) is project.json finish.tryCommand with {ref} replaced by origin/main or
+# the PR branch; nothing is printed when it is not set.
 
 param(
     [Parameter(Mandatory = $true)][int]$Number,
@@ -27,6 +34,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Policy.ps1')
+. (Join-Path $PSScriptRoot 'Hydrogen.ps1')   # Get-AgyLimit
+. (Join-Path $PSScriptRoot 'Claim.ps1')
+Remove-Claim $Number   # this run is over, whatever the outcome
 $main = Split-Path ([IO.Path]::GetFullPath((& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim())) -Parent
 function E([int]$cp) { [char]::ConvertFromUtf32($cp) }   # emoji without non-ASCII source bytes
 
@@ -39,7 +49,7 @@ foreach ($r in $Report) {
     $text = [IO.File]::ReadAllText($r)
     $reportText += $text.Trim() + "`n`n"
     foreach ($line in ($text -split "`r?`n")) {
-        if ($line -match '^\s*(STATUS|VERDICT|PR|WORKTREE|FILED|SKILLS|NOT TESTED|QUESTION|SUMMARY|FIXED)\s*:\s*(.*)$') {
+        if ($line -match '^\s*(STATUS|VERDICT|PR|HEAD|WORKTREE|FILED|SKILLS|NOT TESTED|QUESTION|SUMMARY|FIXED)\s*:\s*(.*)$') {
             $k = $Matches[1]; $v = $Matches[2].Trim()
             if ($k -eq 'WORKTREE' -and $v) { $worktrees.Add($v) }
             elseif ($k -eq 'FILED' -and $f[$k] -and $v -and $v -ne 'none') { $f[$k] = "$($f[$k]),$v" }
@@ -52,22 +62,40 @@ $status = if ($f['VERDICT']) { $f['VERDICT'] } elseif ($f['STATUS']) { $f['STATU
 $status = ($status -split '[\s|]')[0].ToUpper()
 
 # --- what GitHub says ---
-$issue = (& gh issue view $Number --json number,title,state,closedByPullRequestsReferences) | ConvertFrom-Json
+# A failed read must not look like "not done": that would park a run that may have succeeded.
+function Read-GitHub([string]$What, [scriptblock]$Call) {
+    foreach ($try in 1..3) {
+        $text = (Invoke-Quiet $Call) -join "`n"
+        if ($LASTEXITCODE -eq 0 -and $text) { try { return @{ Json = ($text | ConvertFrom-Json) } } catch { } }
+        if ($try -lt 3) { Start-Sleep -Seconds 3 }
+    }
+    $line = '=' * 70
+    Write-Host "$line`nSETUP PROBLEM: Issue #${Number}: GitHub could not be read (gh $What failed 3 times), so the outcome is unknown.`nNothing was labelled and no worktree was removed. Check the network and 'gh auth status', then run issue-finish.ps1 again with the same arguments.`n`n$($reportText.TrimEnd())`n$line"
+    exit 0
+}
+$issue = (Read-GitHub 'issue view' { gh issue view $Number --json number,title,state,closedByPullRequestsReferences }).Json
 $prNum = $null
 if ($f['PR'] -match '/pull/(\d+)') { $prNum = [int]$Matches[1] }
 if (-not $prNum) {
-    $hit = @(& gh pr list --state all --limit 200 --json number,headRefName | ConvertFrom-GhJson |
+    $hit = @((Read-GitHub 'pr list' { gh pr list --state all --limit 200 --json number,headRefName }).Json | ForEach-Object { $_ } |
         Where-Object { $_.headRefName -like "fix/issue-$Number-*" } | Sort-Object { -[int]$_.number })
     $prNum = if ($hit.Count) { [int]$hit[0].number } else { $null }
 }
-$pr = if ($prNum) { (& gh pr view $prNum --json number,state,url,labels,headRefName) | ConvertFrom-Json } else { $null }
+$pr = if ($prNum) { (Read-GitHub 'pr view' { gh pr view $prNum --json number,state,url,labels,headRefName,headRefOid }).Json } else { $null }
 $prLabels = if ($pr) { @($pr.labels | ForEach-Object { $_.name }) } else { @() }
+
+# agy out of quota: remember it, so issue-next.ps1 gives the docs issue to Claude next time.
+$agyOut = $Runner -eq 'agy' -and $status -eq 'FAILED' -and -not ($pr -and $pr.state -eq 'OPEN') -and $reportText -match $AgyLimitText
+if ($agyOut) { Set-AgyLimit }
 
 $outcome =
     if ($issue.state -eq 'CLOSED' -and ((@($issue.closedByPullRequestsReferences).Count -gt 0) -or ($pr -and $pr.state -eq 'MERGED'))) { 'DONE' }
     elseif ($pr -and $pr.state -eq 'OPEN' -and $prLabels -contains 'needs-review') { 'ESCALATE' }
     elseif ($pr -and $pr.state -eq 'OPEN' -and $status -eq 'APPROVE') { 'PENDING_MERGE' }   # reviewer approved, merge not done yet
     elseif ($status -eq 'BLOCKED') { 'BLOCKED' }
+    elseif ($agyOut) { 'SETUP' }
+    # The reviewer got no build slot: the PR keeps ai-review and the next /issue resumes the review.
+    elseif ($f['VERDICT'] -and $status -eq 'SETUP' -and $pr -and $pr.state -eq 'OPEN') { 'SETUP' }
     # A run that never got a build slot says nothing about the issue: do not park it (#184 was).
     # Only an OPEN PR counts (a closed PR from an earlier attempt must not turn SETUP into FAILED), and
     # the slot-text fallback applies only to a report with no STATUS/VERDICT line: a runner that said
@@ -105,10 +133,11 @@ if ($outcome -eq 'PENDING_MERGE') {
 # out in a kept worktree, or `git merge --ff-only` refused by the owner's local changes.
 $ErrorActionPreference = 'Continue'
 $removed = @(); $kept = @()
+$unsaved = @()   # the part of $kept that holds (or may hold) work the PR does not have
 foreach ($wt in ($worktrees | Select-Object -Unique)) {
     if (-not (Test-Path -LiteralPath $wt)) { continue }
     $pushed = $false
-    if ($outcome -ne 'DONE' -and $outcome -ne 'ESCALATE') {
+    if ($outcome -ne 'DONE') {
         # A git failure must mean "keep it": empty output from a failed command is not "clean".
         $dirty = @(& git --no-optional-locks -C $wt status --porcelain 2>$null | Where-Object { -not (Test-IgnoredDirty $_) })
         $statusOk = ($LASTEXITCODE -eq 0)
@@ -120,11 +149,16 @@ foreach ($wt in ($worktrees | Select-Object -Unique)) {
         & powershell -NoProfile -File (Join-Path $PSScriptRoot 'issue-worktree.ps1') -Remove -Path $wt 2>$null | Out-Null
         if ($LASTEXITCODE -eq 0) { $removed += $wt } else { $kept += $wt }
     } else { $kept += $wt }
+    if ($kept -contains $wt -and -not $pushed) { $unsaved += $wt }
 }
 foreach ($b in @(& git -C $main branch --list "fix/issue-$Number-*" "review/issue-$Number*" --format '%(refname:short)')) {
     if ($b) {
         & git -C $main branch -D $b 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { $kept += "branch $b" }   # e.g. still checked out in a kept worktree
+        if ($LASTEXITCODE -ne 0) {   # e.g. still checked out in a kept worktree
+            $kept += "branch $b"
+            $ahead = @(& git -C $main log $b --not --remotes --oneline 2>$null)
+            if ($LASTEXITCODE -ne 0 -or $ahead.Count -gt 0) { $unsaved += "branch $b" }
+        }
     }
 }
 
@@ -146,6 +180,26 @@ $filedText = if ($filed.Count -eq 0) { 'none' } else {
         if ($j) { "#$_ -> $($j.runner)/$($j.target), $($j.merge)" } else { "#$_" } }) -join '; ' }
 
 # --- banner ---
+# The line that tells the owner how to merge the open PR: never a raw `gh pr merge` (no CI wait).
+function Get-MergeLine([string]$lead) {
+    # Unpushed or uncommitted work (e.g. reviewer fixes) was kept: merging now would skip it.
+    $hold = if ($unsaved.Count -gt 0) { "$(E 0x26A0)$(E 0xFE0F) Do not merge yet: unpushed work was kept in $($unsaved -join ', ')." }
+    if ($hold) {
+        return "$hold Push it to the PR branch, then send the PR back to review: gh pr edit $($pr.number) --remove-label needs-review --add-label ai-review, and run /issue $Number"
+    }
+    # If this check fails, print the command: merge-pr.ps1 makes the same check and fails closed.
+    $ownerHits = @()
+    try { $ownerHits = @(Get-OwnerOnlyPaths @(Get-PrPaths $pr.number)) } catch { }
+    if ($ownerHits.Count -gt 0) {
+        return "$(E 0x1F449) $lead on GitHub: $($pr.url) (owner-only paths, merge-pr.ps1 refuses them)"
+    }
+    # -Reviewed skips checks, so the command names the reviewed commit: anything pushed later is
+    # refused (exit 8). A report without HEAD falls back to the PR head as it is now.
+    $sha = @(($f['HEAD'] -split '\s')[0], [string]$pr.headRefOid) | Where-Object { $_ -match '^[0-9a-f]{40}$' } | Select-Object -First 1
+    if (-not $sha) { return "$(E 0x26A0)$(E 0xFE0F) Cannot tell which commit was reviewed; look at the PR and merge it on GitHub: $($pr.url)" }
+    $newer = if ($sha -ne [string]$pr.headRefOid) { ' (the PR has newer commits: this refuses until they are reviewed)' }
+    return "$(E 0x1F449) ${lead}: powershell -NoProfile -File .claude/scripts/merge-pr.ps1 -Pr $($pr.number) -Reviewed -Head $sha$newer"
+}
 $t = $issue.title
 $bar = '=' * 70
 $url = if ($pr) { $pr.url } else { 'none' }
@@ -161,21 +215,21 @@ switch ($outcome) {
         $lines += "$(E 0x2753) YOUR DECISION NEEDED: Issue #$Number (""$t"") by $Runner/$Target, PR open."
         $lines += "$(E 0x1F517) PR: $url"
         $lines += "$(E 0x1F5E3)$(E 0xFE0F) $($f['QUESTION'])"
-        $lines += "$(E 0x1F449) Reply here with your answer, or merge as is: gh pr merge $($pr.number) --squash --delete-branch"
+        $lines += "$(E 0x1F449) Reply here with your answer, or merge as is."
+        $lines += Get-MergeLine 'Merge it'
     }
     'PENDING_MERGE' {
         $lines += "$(E 0x23F3) APPROVED, NOT MERGED: Issue #$Number (""$t"") by $Runner/$Target, reviewed and approved by claude/opus; PR still open, now labelled needs-review (waits for you). Not labelled failed."
         $lines += "$(E 0x1F517) PR: $url"
         $lines += "$(E 0x1F50E) Not tested: $(if ($f['NOT TESTED']) { $f['NOT TESTED'] } else { 'none' })"
-        # A kept worktree holds unpushed or uncommitted work (e.g. reviewer fixes): merging now would skip it.
-        if ($kept.Count -gt 0) { $lines += "$(E 0x26A0)$(E 0xFE0F) Do not merge yet: unpushed work was kept in $($kept -join ', '). Push it to the PR branch first, then run: powershell -NoProfile -File .claude/scripts/merge-pr.ps1 -Pr $($pr.number) -Reviewed" }
-        else { $lines += "$(E 0x1F449) Merge it: powershell -NoProfile -File .claude/scripts/merge-pr.ps1 -Pr $($pr.number) -Reviewed" }
+        $lines += Get-MergeLine 'Merge it'
     }
     'SETUP' {
-        $lines += "$(E 0x1F6E0)$(E 0xFE0F) SETUP PROBLEM: Issue #$Number (""$t"") was not worked on by $Runner/${Target}: the pipeline could not set up a worktree. Not labelled failed; /issue will pick it again."
+        $lines += "$(E 0x1F6E0)$(E 0xFE0F) SETUP PROBLEM: Issue #$Number (""$t"") was not $(if ($pr -and $pr.state -eq 'OPEN') { 'reviewed' } else { "worked on by $Runner/$Target" }): $(if ($agyOut) { 'agy is out of quota' } else { 'the pipeline could not set up a worktree' }). Not labelled failed; /issue will pick it again."
         $lines += ''
         $lines += $reportText.TrimEnd()
         $lines += ''
+        if ($agyOut) { $lines += "$(E 0x1F449) Run /issue again: Claude takes docs issues while agy is out."; break }
         $slots = @(& powershell -NoProfile -File (Join-Path $PSScriptRoot 'issue-worktree.ps1') -Status 2>$null)
         if ($slots.Count) { $lines += "$(E 0x1F4E6) Build slots now:"; $slots | ForEach-Object { $lines += "   $_" } }
         $lines += "$(E 0x1F449) Before the next /issue, ask Claude to free a slot (a leased worktree it can check is merged or abandoned, removed with issue-worktree.ps1 -Remove)."
@@ -191,9 +245,13 @@ switch ($outcome) {
 $lines += "$(E 0x1F195) Filed: $filedText"
 if ($f['SKILLS'] -and $f['SKILLS'] -ne 'none') { $lines += "$(E 0x1F9E9) Skill suggestion: $($f['SKILLS']) (run /find-skills yourself if you want it)" }
 $lines += "$(E 0x1F9F9) Worktrees removed: $($removed.Count)$(if ($kept.Count) { "; kept: $($kept -join ', ')" }); main $mainNote"
-if ($outcome -eq 'DONE') { $lines += "$(E 0x1F9EA) Try it: powershell -NoProfile -File .claude/scripts/install-main.ps1 -CloseApp -Launch" }
-if ($outcome -eq 'ESCALATE') { $lines += "$(E 0x1F9EA) Try it: powershell -NoProfile -File .claude/scripts/install-main.ps1 -Ref origin/$($pr.headRefName) -CloseApp -Launch" }
-$lines += "$(E 0x1F4A1) ACTION REQUIRED: Type ``/clear`` now to wipe context tokens before running ``/issue`` again!"
+$tryCommand = [string]$Project.finish.tryCommand
+$ref = if ($outcome -eq 'DONE') { 'origin/main' } elseif ($outcome -eq 'ESCALATE') { "origin/$($pr.headRefName)" }
+# A branch name may hold shell characters (; $ &) and this line is meant to be pasted: print only plain ones.
+if ($tryCommand -and $ref -match '^[A-Za-z0-9._/-]+$') { $lines += "$(E 0x1F9EA) Try it: $($tryCommand.Replace('{ref}', $ref))" }
+$limit = Get-AgyLimit
+if ($limit) { $lines += "$(E 0x23F1)$(E 0xFE0F) ${limit}: no Gemini pre-brief or first-pass review until then." }
+$lines += "$(E 0x1F4A1) Run ``/issue`` for the next one. It works in the background with a fresh context: no ``/clear`` needed."
 $lines += $bar
 $lines | ForEach-Object { Write-Output $_ }
 exit 0

@@ -5,7 +5,9 @@
 #   "selfcheck": {
 #     "mustBeSensitive": [ one sample path per review.sensitivePrefixes entry ],
 #     "mustBeRoutine":   [ paths that must stay routine, e.g. a file left out by a recorded decision ],
-#     "coverage": [ { "dir": "src/os", "filter": "*.rs", "routine": ["mod.rs"] } ]
+#     "mustBeOwnerOnly": [ sample paths only the owner may merge (this checkout's
+#                          review.ownerOnlyPrefixes, so a PR that drops an entry fails here) ],
+#     "coverage": [ { "dir": "<source dir>", "filter": "*.<ext>", "routine": ["<file>"] } ]
 #   }
 # Keep the samples independent of review.sensitivePrefixes on purpose: dropping an entry there
 # fails here. coverage: every file in dir must be sensitive or named in routine, so a new module
@@ -23,6 +25,7 @@ $bad = @()
 if (-not $sc -or -not @($sc.mustBeSensitive).Count) { $bad += 'project.json has no selfcheck.mustBeSensitive samples' }
 foreach ($p in @($kitSamples) + @($sc.mustBeSensitive)) { if ($p -and @(Get-SensitivePaths @($p)).Count -ne 1) { $bad += "not sensitive: $p" } }
 foreach ($p in $kitHighRisk) { if (-not (Get-HighRiskReason @() @($p))) { $bad += "not high-risk: $p" } }
+foreach ($p in @($sc.mustBeOwnerOnly)) { if ($p -and @(Get-OwnerOnlyPaths @($p) -LocalOnly).Count -ne 1) { $bad += "not owner-only: $p" } }
 foreach ($p in @($sc.mustBeRoutine)) { if ($p -and @(Get-SensitivePaths @($p)).Count -ne 0) { $bad += "unexpectedly sensitive: $p" } }
 
 $root = Get-ProjectRoot

@@ -54,9 +54,11 @@ function New-HydrogenSnapshot([string]$Tag, [string]$Oid) {
 
 # agy usage limit (5-hour and weekly windows, #347). agy answers "AI credits balance is too low"
 # when a window is used up and does not say which one, so the first such answer is recorded in the
-# git common dir (shared by every worktree) and agy counts as unavailable for $AgyLimitHours.
+# git common dir (shared by every worktree) and agy counts as unavailable for $AgyLimitHours. That is
+# shorter than a window on purpose: it may reset any minute, so one real call an hour finds out.
 # Callers see it as an ordinary "unavailable" error that starts with "agy limit reached".
-$AgyLimitHours = 5
+$AgyLimitHours = 1
+$AgyLimitText = '(?i)credits? balance is too low'
 function Get-AgyLimitFile {
     $common = (& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()
     return Join-Path (Join-Path $common "$($Project.id)-hydrogen") 'agy-limit.txt'
@@ -99,17 +101,21 @@ function Invoke-HydrogenAgent([string]$Work, [string]$Prompt, [string]$Model, [i
         try { & taskkill /T /F /PID $proc.Id 2>$null | Out-Null } catch { }
         return @{ Response = $null; Error = "no answer within $TimeoutMinutes minutes" }
     }
-    $resp = $null; $denied = ''
+    $resp = $null; $denied = ''; $agyError = ''
+    $j = $null
     try {
         $j = [IO.File]::ReadAllText($out) | ConvertFrom-Json
         $resp = $j.response
+        if ($j.error) { $agyError = $j.error | ConvertTo-Json -Depth 5 -Compress }
         if ($j.denied_actions) { $denied = ' Denied: ' + ((@($j.denied_actions) | ForEach-Object { $_.action }) -join ',') + ' (confinement, #280).' }
     } catch { }
     if (-not $resp) {
-        $raw = ''
-        foreach ($f in $out, $err) { if (Test-Path -LiteralPath $f) { $raw += [IO.File]::ReadAllText($f) } }
-        # Not when actions were denied: their text (shaped by an issue, diff or log) is in out.json.
-        if (-not $denied -and $raw -match '(?i)credits? balance is too low') {
+        # Only agy's own words count: its error field and stderr. The rest of out.json can quote an
+        # issue, diff or log that contains the phrase, and so can a cut-off out.json or denied actions.
+        $raw = if (Test-Path -LiteralPath $out) { [IO.File]::ReadAllText($out).Trim() } else { '' }
+        $cutOff = $raw -and -not $j
+        $own = $agyError + $(if (Test-Path -LiteralPath $err) { [IO.File]::ReadAllText($err) } else { '' })
+        if (-not $denied -and -not $cutOff -and $own -match $AgyLimitText) {
             Set-AgyLimit; $limit = Get-AgyLimit
             return @{ Response = $null; Error = $(if ($limit) { $limit } else { 'agy limit reached' }) }
         }

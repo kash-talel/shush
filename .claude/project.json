@@ -4,6 +4,10 @@
   "compatNotes": "vaults",
   "ciSummary": "cargo fmt, clippy, cargo test and svelte-check on a clean Windows runner",
   "ciRetryJob": "Windows*Rust*Svelte",
+  "specPaths": "docs/spec/, docs/FORMAT.md",
+  "finish": {
+    "tryCommand": "powershell -NoProfile -File .claude/scripts/install-main.ps1 -Ref {ref} -CloseApp -Launch"
+  },
   "models": {
     "default": "claude-sonnet-5.5",
     "high": "claude-opus-5.5",

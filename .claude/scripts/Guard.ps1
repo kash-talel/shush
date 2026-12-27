@@ -18,9 +18,9 @@
 . (Join-Path $PSScriptRoot 'Project.ps1')
 
 function Get-KitLockDir {
-    $common = (& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir 2>$null)
+    $common = Invoke-Quiet { git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir }
     if ($LASTEXITCODE -ne 0 -or -not $common) { throw 'Guard: not inside a git repository' }
-    $dir = Join-Path ([IO.Path]::GetFullPath($common.Trim())) "$($Project.id)-locks"
+    $dir = Join-Path ([IO.Path]::GetFullPath(([string]$common).Trim())) "$($Project.id)-locks"
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     return $dir
 }

@@ -36,9 +36,17 @@ $ReviewTitleWords = @($Project.review.titleWords)
 # A diff touching any of these goes to the pr-reviewer even when the issue looks routine.
 # Prefixes end in '/'; anything else is an exact file or a file-name prefix.
 # policy-selfcheck.ps1 (run by verify.ps1) asserts the project's must-be-sensitive samples match.
-$SensitivePrefixes = Join-Unique $Project.review.sensitivePrefixes $KitFloorSensitive
+# review.ownerOnlyPrefixes: paths no agent may merge, not even after an APPROVE (merge-pr.ps1 exit 7).
+# Once a project lists any, .claude/ and .github/ are included, or a PR could switch the rule off.
+function Add-OwnerFloor([object[]]$list) { $l = Join-Unique $list @(); if ($l.Count) { return Join-Unique $l @('.claude/', '.github/') }; return @() }
+$OwnerOnlyPrefixes = @(Add-OwnerFloor $Project.review.ownerOnlyPrefixes)
+$SensitivePrefixes = Join-Unique (Join-Unique $Project.review.sensitivePrefixes $KitFloorSensitive) $OwnerOnlyPrefixes
 
 $ParkLabels = @('blocked', 'agent-failed')
+
+# issues.requireLabel: when set, issue-next.ps1 only picks issues carrying this label, so the owner
+# decides what runs unattended. Agents never add it. Empty (the default) means every open issue.
+$RequireLabel = [string]$Project.issues.requireLabel
 
 # High-risk work: the pr-reviewer's /code-review never runs below `high` here, whatever the
 # first-pass scorecard says (review-level.ps1). Good results on routine PRs say nothing about these.
@@ -100,14 +108,14 @@ function Get-Route($issue) {
     }
     if ($labels -contains 'route:claude') { return $sonnet + @{ reason = 'pinned by label route:claude' } }
 
-    # AGY: explicitly docs/spec prose, no domain label, not high. agy-gate.ps1 still rejects any
+    # AGY: explicitly docs or spec prose, no domain label, not high. agy-gate.ps1 still rejects any
     # non-doc path, so a misroute fails closed.
     $docsOnly = @('docs', 'documentation', 'spec-inconsistency', 'spec-review', 'enhancement', 'severity:low', 'severity:medium')
     $docsSignal = ($title -match '^\[(Docs?|Documentation|Spec)\]') -or
         ($labels -contains 'docs') -or ($labels -contains 'documentation') -or ($labels -contains 'spec-inconsistency')
-    $domain = @($labels | Where-Object { $docsOnly -notcontains $_ })
+    $domain = @($labels | Where-Object { $docsOnly -notcontains $_ -and $_ -ne $RequireLabel })
     if ($docsSignal -and $domain.Count -eq 0 -and -not $high) {
-        return @{ model = [string]$Project.models.docs; runner = 'agy'; target = [string]$Project.models.docsTarget; reason = 'docs/spec prose only' }
+        return @{ model = [string]$Project.models.docs; runner = 'agy'; target = [string]$Project.models.docsTarget; reason = 'docs or spec prose only' }
     }
     return $sonnet + @{ reason = 'code, UI or tests' }
 }
@@ -135,6 +143,42 @@ function Test-SensitivePath([string]$p) {
 
 function Get-SensitivePaths([string[]]$paths) {
     return @($paths | Where-Object { $_ -and (Test-SensitivePath $_) } | Select-Object -Unique)
+}
+
+# project.json as it is on origin/main, or $null when it has none. Throws when it cannot be read.
+function Get-MainProjectConfig {
+    $rel = '.claude/project.json'
+    $root = Get-ProjectRoot
+    $found = Invoke-Quiet { git -C $root ls-tree --name-only origin/main -- $rel }
+    if ($LASTEXITCODE -ne 0) { throw "cannot read $rel on origin/main" }
+    if (-not $found) { return $null }
+    $text = (Invoke-Quiet { git -C $root show "origin/main:$rel" }) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "cannot read $rel on origin/main" }
+    return $text | ConvertFrom-Json
+}
+
+# What merge-pr.ps1 does with a routine PR that got no first-pass result: 'merge' (CI alone, the
+# default) or 'review' (label it for the pr-reviewer). Either the local project.json or the one on
+# origin/main can ask for 'review', so a PR cannot switch it off for itself.
+function Get-FirstPassUnavailable {
+    if ([string]$Project.review.firstPassUnavailable -ne 'merge') { return 'review' }
+    $main = Get-MainProjectConfig
+    if ($main -and $main.review -and ($main.review.PSObject.Properties.Name -contains 'firstPassUnavailable') -and
+        [string]$main.review.firstPassUnavailable -ne 'merge') { return 'review' }
+    return 'merge'
+}
+
+# The paths only the owner may merge. Scripts run from the PR's own worktree, so the list on
+# origin/main is added to the local one: a PR cannot drop an entry to merge itself.
+# -LocalOnly (policy-selfcheck.ps1): the local list alone, so a dropped entry shows.
+function Get-OwnerOnlyPaths([string[]]$paths, [switch]$LocalOnly) {
+    $prefixes = $OwnerOnlyPrefixes
+    $main = if (-not $LocalOnly) { Get-MainProjectConfig }
+    if ($main) { $prefixes = Join-Unique $prefixes @(Add-OwnerFloor $main.review.ownerOnlyPrefixes) }
+    return @($paths | Where-Object {
+        $q = ([string]$_).Replace('\', '/').TrimStart('/')
+        $q -and @($prefixes | Where-Object { $_ -and $q.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count
+    } | Select-Object -Unique)
 }
 
 # All changed files of a PR via REST (paginated, so no 100-file cap). A rename lists both paths.

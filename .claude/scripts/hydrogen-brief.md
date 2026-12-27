@@ -8,7 +8,7 @@ Rules:
 
 Find:
 - Where the change goes: the code involved, its callers, and anything outside it that relies on the current behaviour.
-- The spec sections that govern it (docs/spec/, docs/FORMAT.md, docs/testing/).
+- The spec sections that govern it. This project's specs: {{specPaths}}.
 - Existing tests to extend, or the closest test to copy for a new one.
 - What an implementer is likely to get wrong here. Earlier reviews show these are missed most:
   compatibility with {{compatNotes}}, settings, configs or refs written by an earlier version; error and

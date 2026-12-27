@@ -37,7 +37,10 @@ if ($List) {
     foreach ($i in $rows) {
         $x = Format-Route $i
         $t = if ($x.title.Length -gt 70) { $x.title.Substring(0, 67) + '...' } else { $x.title }
-        $park = @(Get-LabelNames $i | Where-Object { $ParkLabels -contains $_ }) -join ','
+        $names = @(Get-LabelNames $i)
+        $park = @($names | Where-Object { $ParkLabels -contains $_ })
+        if ($RequireLabel -and $names -notcontains $RequireLabel) { $park += "not $RequireLabel" }
+        $park = $park -join ','
         Write-Output ("| {0} | {1} | {2} / {3} | {4} | {5} |" -f $x.number, $t.Replace('|', '/'), $x.runner, $x.target, $x.merge, $park)
         $count[$x.target] = 1 + [int]$count[$x.target]
     }

@@ -6,12 +6,13 @@
 # Markdown file outside the tool/policy areas below.
 #   Rejected -> the PR is closed with a comment and the issue gets the label route:claude, so the
 #               next /issue routes it to Claude automatically. Exit 3.
-#   Allowed + -Review, or the diff touches a sensitive doc (docs/spec, docs/FORMAT.md,
-#   docs/testing; see Policy.ps1) -> labelled ai-review for the pr-reviewer. Exit 4.
+#   Allowed + -Review, or the diff touches a sensitive path (project.json
+#   review.sensitivePrefixes; see Policy.ps1) -> labelled ai-review for the pr-reviewer. Exit 4.
 #   Allowed otherwise -> merge-pr.ps1 waits for CI and merges. Its exit code is returned.
 #
 # Usage:  powershell -NoProfile -File .claude/scripts/agy-gate.ps1 -Pr <number> [-Review]
-# Exit:   0 merged, 3 rejected, 4 needs review, 5 CI failed, 6 conflict, 1 error.
+# Exit:   0 merged, 3 rejected, 4 needs review, 5 CI failed, 6 conflict, 7 only the owner may merge
+#         it, 8 the PR head moved while the gate ran (run it again), 1 error.
 
 param(
     [Parameter(Mandatory = $true)][int]$Pr,
@@ -33,10 +34,13 @@ function Test-Allowed([string]$p) {
     return $true
 }
 
-$pull = (& gh pr view $Pr --json number,state,baseRefName,headRefName,url) | ConvertFrom-Json
+$pull = (& gh pr view $Pr --json number,state,baseRefName,headRefName,headRefOid,url) | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { Write-Output "ERROR: cannot load PR $Pr"; exit 1 }
 if ($pull.state -ne 'OPEN') { Write-Output "ERROR: PR #$Pr is $($pull.state), not OPEN"; exit 1 }
 if ($pull.baseRefName -ne 'main') { Write-Output "ERROR: PR #$Pr targets $($pull.baseRefName), not main"; exit 1 }
+# Read before the paths: only this commit may be merged, or a push after the check could add any file.
+$checked = [string]$pull.headRefOid
+if ($checked -notmatch '^[0-9a-f]{40}$') { Write-Output "ERROR: cannot read the head of PR #$Pr"; exit 1 }
 
 $paths = Get-PrPaths $Pr
 if ($paths.Count -eq 0) { Write-Output "REJECTED #${Pr}: changes no files"; exit 3 }
@@ -60,5 +64,5 @@ if ($Review -or $sensitive.Count -gt 0) {
     exit 4
 }
 
-& powershell -NoProfile -File (Join-Path $PSScriptRoot 'merge-pr.ps1') -Pr $Pr
+& powershell -NoProfile -File (Join-Path $PSScriptRoot 'merge-pr.ps1') -Pr $Pr -Head $checked
 exit $LASTEXITCODE

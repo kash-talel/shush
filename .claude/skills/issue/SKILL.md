@@ -1,7 +1,10 @@
 ---
 name: issue
-description: Resolve a single GitHub issue for this repository - pick and route it (issue-next.ps1), dispatch it to its runner (Sonnet or Opus issue-worker subagent, or headless AGY CLI) in an isolated git worktree, send sensitive PRs through an Opus pr-reviewer, then check the outcome and print the banner (issue-finish.ps1) and prompt for /clear.
+description: Resolve a single GitHub issue for this repository in the background - pick and route it (issue-next.ps1), dispatch it to its runner (Sonnet or Opus issue-worker subagent, or headless AGY CLI) in an isolated git worktree, send sensitive PRs through an Opus pr-reviewer, then check the outcome and print the banner (issue-finish.ps1).
 model: haiku
+context: fork
+agent: issue-dispatcher
+background: true
 disable-model-invocation: true
 ---
 
@@ -11,25 +14,25 @@ You are the dispatcher. Scripts make every decision; you run them, hand the work
 they name, and pass results back. You never read code, edit repo files, branch, or run tests.
 The owner's main checkout is never switched, stashed, or edited.
 
-Input arguments: $ARGUMENTS
+You run as a subagent on Haiku, beside the owner's conversation: it stays free, on its own model.
+Handle one issue, then stop.
 
-**One issue per session.** If this conversation already contains a `COMPLETED`,
-`YOUR DECISION NEEDED`, `APPROVED, NOT MERGED`, `was not completed` or `SETUP PROBLEM` banner, do nothing except tell the user to type
-`/clear` first.
+Input arguments: $ARGUMENTS
 
 ## Step 1: Pick
 ```powershell
-powershell -NoProfile -File .claude/scripts/issue-next.ps1            # or -Number <N> if $ARGUMENTS names one
+powershell -NoProfile -File .claude/scripts/issue-next.ps1            # or -Number <N> if the arguments name one; add -Force only if they also say "force"
 ```
-It prints one JSON line. Print: `🧭 Issue #<number> ("<title>") → <runner> / <target> · merge: <merge> (<merge_reason>) <note>`
+It prints one JSON line. Keep `number`, `title`, `runner`, `target`, `merge`, `merge_reason` and `pr` for the later steps.
 Then by `action`:
-- `none`: say so and stop.
-- `parked`: print `⏸️ Issue #<number> already has PR #<pr> awaiting your decision` and stop.
+- `none`: your last message is `Nothing to do: <note>`. Stop.
+- `setup`: your last message is `SETUP PROBLEM: <note>`. Stop.
+- `parked`: your last message is `⏸️ Issue #<number> already has PR #<pr> awaiting your decision`. Stop.
 - `review`: go to Step 3 with `pr`.
 - `resume-pr`: an open PR already exists. runner `agy` → Step 2 AGY item 4 with `pr`.
   runner `claude` → `powershell -NoProfile -File .claude/scripts/merge-pr.ps1 -Pr <pr>` with
   `run_in_background: true` (CI plus the first-pass review can take 30+ minutes; wait for the
-  notification, never poll): exit 0 → Step 4; exit 4 → Step 3; any other exit → Step 2 claude, adding to the prompt
+  notification, never poll): exit 0 → Step 4; exit 4 → Step 3; exit 8 → run it once more; any other exit → Step 2 claude, adding to the prompt
   `An open PR #<pr> on branch <head> already exists: continue from it.`
 - `dispatch`: Step 2.
 
@@ -41,12 +44,12 @@ If `runner` is not `claude`/`agy` or `target` is empty, STOP and show the JSON. 
 foreground with `timeout: 600000` (2-4 minutes; instant when cached). Always pass `-Prefetch`: it
 prints one fixed line, never the brief itself (that text can be shaped by the issue body and is
 for the worker only). Then Agent tool: `subagent_type: "issue-worker"`, `model: <target>` exactly,
-`isolation: "worktree"`, `description: "Resolve issue #<number>"`, `prompt:`
+`isolation: "worktree"`, `run_in_background: false`, `description: "Resolve issue #<number>"`, `prompt:`
 `Resolve issue #<number> ("<title>"). Merge policy: <merge>. Pre-brief: <state>. Follow your procedure and end with the Final report block.`
 where `<state>` is `ready` if the script's line ends in `ready`, else `unavailable` (also when the
 tool timed out).
-Wait for the completion notification; never guess its result. Save the report block verbatim
-with the Write tool to `<scratchpad>\worker-<number>.txt`. `STATUS: REVIEW` → Step 3, else Step 4.
+The call returns the worker's report (it can take an hour or more); never guess its result. Save the
+report block verbatim with the Write tool to `<scratchpad>\worker-<number>.txt`. `STATUS: REVIEW` → Step 3, else Step 4.
 
 **runner `agy`**:
 1. `powershell -NoProfile -File .claude/scripts/issue-worktree.ps1 -Create -Number <number>` prints the
@@ -62,19 +65,22 @@ with the Write tool to `<scratchpad>\worker-<number>.txt`. `STATUS: REVIEW` → 
    If there is one: `powershell -NoProfile -File .claude/scripts/agy-gate.ps1 -Pr <pr>` (add `-Review` when merge is `review`),
    with `run_in_background: true` (it calls merge-pr; CI plus the first-pass review can take 30+ minutes, past the
    10-minute foreground limit); wait for the notification, never poll, and act on its exit code.
-   Exit 0 merged → Step 4. Exit 4 → Step 3. Anything else → Step 4 (the script already commented/closed).
+   Exit 0 merged → Step 4. Exit 4 → Step 3. Exit 8 → run the gate once more. Anything else → the PR is not
+   merged (exit 3: the script closed it and said why; otherwise it is still open): rewrite `worker-<number>.txt` with
+   the line `STATUS: FAILED`, the `PR:` line, and `SUMMARY: ` followed by the gate's output on one line, so the
+   reason reaches the issue. Then Step 4.
    Never merge an AGY PR any other way.
 
 ## Step 3: Independent review
 Agent tool: `subagent_type: "pr-reviewer"`, `model: "opus"` always, `isolation: "worktree"`,
-`description: "Review PR #<pr>"`, `prompt:`
+`run_in_background: false`, `description: "Review PR #<pr>"`, `prompt:`
 `Review PR #<pr> for issue #<number> ("<title>"). It needs review because: <merge_reason>. Follow your procedure and end with the Final report block.`
-Wait for the notification. Save its report verbatim to `<scratchpad>\review-<number>.txt`.
+The call returns its report. Save it verbatim to `<scratchpad>\review-<number>.txt`.
 
 ## Step 4: Finish
 ```powershell
 powershell -NoProfile -File .claude/scripts/issue-finish.ps1 -Number <number> -Runner <runner> -Target <target> -Report "<worker file>","<review file if any>" [-Worktree "<agy worktree>"]
 ```
 It checks the result on GitHub, labels failures so they are not picked again, removes finished
-worktrees, fast-forwards main, and prints the banner. Print its output verbatim and **STOP**.
-Do not start another issue, and do not retry on another model unless the user asks.
+worktrees, fast-forwards main, and prints the banner. Your last message is its output, verbatim. **STOP**.
+Do not start another issue, and do not retry on another model.
