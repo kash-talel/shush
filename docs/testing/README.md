@@ -92,6 +92,9 @@ minutes, but no keystrokes or clicks reach the desktop.
 Release binaries are also checked by `.github/scripts/check-pe-hardening.ps1` (ASLR, DEP, CFG,
 CET, manifest) and a startup check in `.github/workflows/release.yml`.
 
+`installer/install-main-relaunch.ps1` checks that `.claude/scripts/install-main.ps1` relaunches shush
+when any step after closing it fails. Everything is stubbed, so it is safe to run at any time.
+
 ## Results by phase
 
 | Phase | Script | Result |

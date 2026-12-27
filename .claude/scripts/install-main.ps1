@@ -91,6 +91,19 @@ function Stop-InstallProcs([string]$dir) {
     return (Get-InstallProcs $dir).Count -eq 0
 }
 
+# Ctrl+C ends this script's wait but not the installer itself. Wait until it is gone (up to $seconds);
+# $false when it still runs, because starting shush then would lock the exe it is replacing.
+function Wait-Installer([string]$exe, [int]$seconds = 120) {
+    $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+    if (Get-Process -Name $name -ErrorAction SilentlyContinue) { Note 'waiting for the installer to finish' }
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while (Get-Process -Name $name -ErrorAction SilentlyContinue) {
+        if ((Get-Date) -ge $deadline) { return $false }
+        Start-Sleep -Milliseconds 250
+    }
+    return $true
+}
+
 $installed = Get-Installed
 $last = Get-LastInstall
 
@@ -182,108 +195,121 @@ $setup = Get-ChildItem -LiteralPath $bundleDir -Filter '*-setup.exe' | Sort-Obje
 if (-not $setup) { throw "no installer in $bundleDir" }
 Note $setup.FullName
 
-# --- 4. Close the running app ------------------------------------------------------------------
-$running = Get-RunningApp $(if ($installed) { $installed.Dir } else { $null })
+# From here on shush may be closed by this run. Never leave it that way: whatever fails (closing,
+# backup, installer, the checks after it) or exits early, the finally block starts it again.
 $closedApp = $false
-if ($running.Count -gt 0) {
-    if (-not $CloseApp) {
-        Write-Host ''
-        Write-Host 'shush is running. Quit it (tray icon > Quit), then run this again,' -ForegroundColor Yellow
-        Write-Host 'or pass -CloseApp to have the script close it. The build is kept, so the rerun is quick.' -ForegroundColor Yellow
-        exit 2
+$completed = $false
+try {
+    # --- 4. Close the running app ------------------------------------------------------------------
+    $running = Get-RunningApp $(if ($installed) { $installed.Dir } else { $null })
+    if ($running.Count -gt 0) {
+        if (-not $CloseApp) {
+            Write-Host ''
+            Write-Host 'shush is running. Quit it (tray icon > Quit), then run this again,' -ForegroundColor Yellow
+            Write-Host 'or pass -CloseApp to have the script close it. The build is kept, so the rerun is quick.' -ForegroundColor Yellow
+            exit 2
+        }
+        Step "Closing shush"
+        $closedApp = $true
+        foreach ($p in $running) { [void]$p.CloseMainWindow() }
+        $deadline = (Get-Date).AddSeconds(5)
+        while ((Get-RunningApp $installed.Dir).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+        # shush minimizes to the tray, so closing the window is usually not enough.
+        if (-not (Stop-InstallProcs $installed.Dir)) { Note 'warning: some shush processes are still running; the installer may abort' }
     }
-    Step "Closing shush"
-    $closedApp = $true
-    foreach ($p in $running) { [void]$p.CloseMainWindow() }
-    $deadline = (Get-Date).AddSeconds(5)
-    while ((Get-RunningApp $installed.Dir).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
-    # shush minimizes to the tray, so closing the window is usually not enough.
-    if (-not (Stop-InstallProcs $installed.Dir)) { Note 'warning: some shush processes are still running; the installer may abort' }
-}
-elseif ($installed -and $CloseApp) {
-    # No window, but a browser may hold the native-messaging bridge open.
-    [void](Stop-InstallProcs $installed.Dir)
-}
+    elseif ($installed -and $CloseApp) {
+        # No window, but a browser may hold the native-messaging bridge open.
+        [void](Stop-InstallProcs $installed.Dir)
+    }
 
-# --- 5. Back up vault files --------------------------------------------------------------------
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$backup = Join-Path $state "backups\$stamp"
-$appData = Join-Path $env:APPDATA 'com.shush.vault'
-$files = New-Object System.Collections.Generic.List[string]
-if (Test-Path -LiteralPath $appData) {
-    Get-ChildItem -LiteralPath $appData -File | ForEach-Object { $files.Add($_.FullName) }
-    $list = Join-Path $appData 'vaults.json'
-    if (Test-Path -LiteralPath $list) {
-        # Pick every string that is an existing *.shush path, whatever the list's exact schema is.
-        $raw = Get-Content -LiteralPath $list -Raw
-        foreach ($m in [regex]::Matches($raw, '"((?:[^"\\]|\\.)*?\.shush)"')) {
-            try { $p = ($m.Groups[1].Value | ForEach-Object { [regex]::Unescape($_) }) } catch { continue }
-            if ((Test-Path -LiteralPath $p -PathType Leaf) -and -not $files.Contains($p)) { $files.Add($p) }
+    # --- 5. Back up vault files --------------------------------------------------------------------
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $backup = Join-Path $state "backups\$stamp"
+    $appData = Join-Path $env:APPDATA 'com.shush.vault'
+    $files = New-Object System.Collections.Generic.List[string]
+    if (Test-Path -LiteralPath $appData) {
+        Get-ChildItem -LiteralPath $appData -File | ForEach-Object { $files.Add($_.FullName) }
+        $list = Join-Path $appData 'vaults.json'
+        if (Test-Path -LiteralPath $list) {
+            # Pick every string that is an existing *.shush path, whatever the list's exact schema is.
+            $raw = Get-Content -LiteralPath $list -Raw
+            foreach ($m in [regex]::Matches($raw, '"((?:[^"\\]|\\.)*?\.shush)"')) {
+                try { $p = ($m.Groups[1].Value | ForEach-Object { [regex]::Unescape($_) }) } catch { continue }
+                if ((Test-Path -LiteralPath $p -PathType Leaf) -and -not $files.Contains($p)) { $files.Add($p) }
+            }
+        }
+    }
+    if ($files.Count -gt 0) {
+        Step "Backing up $($files.Count) vault file(s) to $backup"
+        New-Item -ItemType Directory -Force -Path $backup | Out-Null
+        $i = 0
+        foreach ($f in $files) {
+            $i++
+            $name = if ($f.StartsWith($appData, [StringComparison]::OrdinalIgnoreCase)) { Split-Path $f -Leaf } else { "external-$i-$(Split-Path $f -Leaf)" }
+            Copy-Item -LiteralPath $f -Destination (Join-Path $backup $name)
+        }
+        # Record where external vaults came from, so a restore knows where to put them back.
+        $files | Set-Content -LiteralPath (Join-Path $backup 'sources.txt') -Encoding utf8
+        Get-ChildItem -LiteralPath (Join-Path $state 'backups') -Directory | Sort-Object Name -Descending |
+            Select-Object -Skip 10 | Remove-Item -Recurse -Force
+    }
+
+    # --- 6. Install --------------------------------------------------------------------------------
+    Step "Installing $($setup.Name) silently"
+    $proc = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+    if ($proc.ExitCode -eq 2 -and $installed -and $CloseApp) {
+        # NSIS exit 2 = aborted, typically a process still held the install dir. Stop again, retry once.
+        Note 'installer aborted (exit 2); stopping leftover shush processes and retrying once'
+        [void](Stop-InstallProcs $installed.Dir)
+        $proc = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+    }
+    if ($proc.ExitCode -ne 0) {
+        if ($proc.ExitCode -eq 2 -and -not $CloseApp) {
+            Note 'exit 2 usually means a shush process (often shush-host.exe, held by a browser) still runs; rerun with -CloseApp'
+        }
+        throw "installer exited with code $($proc.ExitCode)"
+    }
+    $after = Get-Installed
+    if (-not $after -or -not (Test-Path -LiteralPath $after.Exe)) { throw 'installer finished but shush.exe is missing' }
+    # (Tauri rewrites target\release\shush.exe after bundling, so compare times, not hashes.)
+    if ((Get-Item -LiteralPath $after.Exe).LastWriteTime -lt $buildStart) {
+        throw "shush.exe in $($after.Dir) is older than this build: the installer did not replace it (app still running?)"
+    }
+    # A local GNU-toolchain build has no CFG/CET (MSVC-only); CI's release build does. Warn only.
+    $hc = Start-Process -FilePath powershell -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
+        '-NoProfile', '-File', "`"$(Join-Path $wt '.github\scripts\check-pe-hardening.ps1')`"", "`"$($after.Exe)`"")
+    if ($hc.ExitCode -ne 0) {
+        Note 'note: PE hardening check failed (expected without MSVC: no CFG/CET). Fine for trying changes; releases come from CI.'
+    }
+
+    [pscustomobject]@{
+        commit      = $commit
+        subject     = $subject
+        ref         = $Ref
+        version     = $after.Version
+        installer   = $setup.FullName
+        backup      = $(if ($files.Count -gt 0) { $backup } else { $null })
+        installedAt = (Get-Date).ToString('s')
+    } | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding utf8
+
+    Write-Host ''
+    Write-Host "Installed shush $($after.Version) from $($commit.Substring(0,10)) $subject" -ForegroundColor Green
+    Note "app:    $($after.Exe)"
+    if ($files.Count -gt 0) { Note "backup: $backup" }
+
+    $completed = $true
+    if ($Launch) { Start-Process -FilePath $after.Exe }
+}
+finally {
+    if (-not $completed -and ($Launch -or $closedApp) -and $installed) {
+        if (-not (Wait-Installer $setup.FullName)) {
+            Note 'the installer is still running; start shush yourself once it has finished'
+        }
+        elseif ((Test-Path -LiteralPath $installed.Exe) -and -not (Get-RunningApp $installed.Dir)) {
+            Note 'install did not complete; relaunching shush'
+            # A failed relaunch must not replace the error that brought us here.
+            try { Start-Process -FilePath $installed.Exe }
+            catch { Note "could not relaunch $($installed.Exe): $($_.Exception.Message)" }
         }
     }
 }
-if ($files.Count -gt 0) {
-    Step "Backing up $($files.Count) vault file(s) to $backup"
-    New-Item -ItemType Directory -Force -Path $backup | Out-Null
-    $i = 0
-    foreach ($f in $files) {
-        $i++
-        $name = if ($f.StartsWith($appData, [StringComparison]::OrdinalIgnoreCase)) { Split-Path $f -Leaf } else { "external-$i-$(Split-Path $f -Leaf)" }
-        Copy-Item -LiteralPath $f -Destination (Join-Path $backup $name)
-    }
-    # Record where external vaults came from, so a restore knows where to put them back.
-    $files | Set-Content -LiteralPath (Join-Path $backup 'sources.txt') -Encoding utf8
-    Get-ChildItem -LiteralPath (Join-Path $state 'backups') -Directory | Sort-Object Name -Descending |
-        Select-Object -Skip 10 | Remove-Item -Recurse -Force
-}
-
-# --- 6. Install --------------------------------------------------------------------------------
-Step "Installing $($setup.Name) silently"
-$proc = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
-if ($proc.ExitCode -eq 2 -and $installed -and $CloseApp) {
-    # NSIS exit 2 = aborted, typically a process still held the install dir. Stop again, retry once.
-    Note 'installer aborted (exit 2); stopping leftover shush processes and retrying once'
-    [void](Stop-InstallProcs $installed.Dir)
-    $proc = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
-}
-if ($proc.ExitCode -ne 0) {
-    # Never leave the owner with shush closed after a failed install: relaunch with -Launch,
-    # or when this run closed the app itself.
-    if (($Launch -or $closedApp) -and $installed -and (Test-Path -LiteralPath $installed.Exe) -and -not (Get-RunningApp $installed.Dir)) {
-        Note 'install failed; relaunching the previous shush'
-        Start-Process -FilePath $installed.Exe
-    }
-    if ($proc.ExitCode -eq 2 -and -not $CloseApp) {
-        Note 'exit 2 usually means a shush process (often shush-host.exe, held by a browser) still runs; rerun with -CloseApp'
-    }
-    throw "installer exited with code $($proc.ExitCode)"
-}
-$after = Get-Installed
-if (-not $after -or -not (Test-Path -LiteralPath $after.Exe)) { throw 'installer finished but shush.exe is missing' }
-# (Tauri rewrites target\release\shush.exe after bundling, so compare times, not hashes.)
-if ((Get-Item -LiteralPath $after.Exe).LastWriteTime -lt $buildStart) {
-    throw "shush.exe in $($after.Dir) is older than this build: the installer did not replace it (app still running?)"
-}
-# A local GNU-toolchain build has no CFG/CET (MSVC-only); CI's release build does. Warn only.
-$hc = Start-Process -FilePath powershell -WindowStyle Hidden -Wait -PassThru -ArgumentList @(
-    '-NoProfile', '-File', "`"$(Join-Path $wt '.github\scripts\check-pe-hardening.ps1')`"", "`"$($after.Exe)`"")
-if ($hc.ExitCode -ne 0) {
-    Note 'note: PE hardening check failed (expected without MSVC: no CFG/CET). Fine for trying changes; releases come from CI.'
-}
-
-[pscustomobject]@{
-    commit      = $commit
-    subject     = $subject
-    ref         = $Ref
-    version     = $after.Version
-    installer   = $setup.FullName
-    backup      = $(if ($files.Count -gt 0) { $backup } else { $null })
-    installedAt = (Get-Date).ToString('s')
-} | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding utf8
-
-Write-Host ''
-Write-Host "Installed shush $($after.Version) from $($commit.Substring(0,10)) $subject" -ForegroundColor Green
-Note "app:    $($after.Exe)"
-if ($files.Count -gt 0) { Note "backup: $backup" }
-
-if ($Launch) { Start-Process -FilePath $after.Exe }
