@@ -35,7 +35,7 @@ function Note($m) { Write-Host "note: $m" }
 function Get-RunningApp($dir) {
     if ($script:running) {
         $p = [pscustomobject]@{ Count = 1 }   # 5.1 gives a lone PSCustomObject no .Count
-        $p | Add-Member -MemberType ScriptMethod -Name CloseMainWindow -Value { $true }
+        $p | Add-Member -MemberType ScriptMethod -Name CloseMainWindow -Value { $script:running = $false; $true }   # ends the close wait
         return @($p)
     }
     return @()
