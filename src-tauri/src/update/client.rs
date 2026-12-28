@@ -342,8 +342,9 @@ fn check_once(
     })();
     let (freshness, freshness_sig, release, release_sig) = match files {
         Ok(f) => f,
-        Err(NetError::AirGapped) => {
-            return Err(failed("UPDATE_AIR_GAPPED", NetError::AirGapped.to_string()))
+        // A build without network support is permanently air-gapped (#289).
+        Err(e @ (NetError::AirGapped | NetError::NotCompiledIn)) => {
+            return Err(failed("UPDATE_AIR_GAPPED", e.to_string()))
         }
         Err(e) => {
             return Err(failed(

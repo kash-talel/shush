@@ -350,7 +350,8 @@ fn installer_signature(src: &dyn Source, release: &ReleaseManifest) -> Result<St
 
 fn fetch_fail(e: NetError) -> Fail {
     match e {
-        NetError::AirGapped => fail("UPDATE_AIR_GAPPED", e.to_string()),
+        // A build without network support is permanently air-gapped (#289).
+        NetError::AirGapped | NetError::NotCompiledIn => fail("UPDATE_AIR_GAPPED", e.to_string()),
         e => fail(
             "UPDATE_FETCH_FAILED",
             format!("Could not reach the update feed. {e}"),
@@ -465,6 +466,10 @@ fn fetch_installer(src: &dyn Source, release: &ReleaseManifest, path: &Path) -> 
                     "Air-gapped mode was turned on, so the download stopped. Nothing was \
                      installed.",
                 )));
+            }
+            Err(e @ NetError::NotCompiledIn) => {
+                drop(file);
+                return Err(cleanup(fail("UPDATE_AIR_GAPPED", e.to_string())));
             }
             Err(ref e) if e.is_transient() && attempt < ATTEMPTS => {
                 // Start over: the partial bytes are thrown away. A short pause first, so a
