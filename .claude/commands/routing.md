@@ -1,3 +1,7 @@
+---
+description: Show every open issue with its runner, model and merge policy. Changes nothing.
+---
+
 # Issue Routing Summary
 
 Show every open issue with its runner, model and merge policy.

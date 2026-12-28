@@ -108,8 +108,9 @@ For each concrete defect, fix it yourself when the right fix is clear and needs 
 security trade-off: `git add <files>` (never `-A`), commit `fix(#<ISSUE>): review: <what>`, and
 re-check with `verify.ps1 -Test <name>`. At most 2 fix rounds. If your fixes changed code (not
 just tests, docs or comments) on a sensitive path, check them once: you are not the last check
-on your own code. Run `/code-review low <PR> - review ONLY my review fixes, git diff <start>..HEAD,
-not the rest of the PR` and fix what it confirms. The full PR was already reviewed; do not
+on your own code. Push them first (`git push origin HEAD:<headRefName>`), because the PR does not
+contain unpushed commits. Then run `/code-review low <PR> - review ONLY my review fixes, git diff
+<start>..<full SHA of HEAD>, not the rest of the PR` once and fix what it confirms. The full PR was already reviewed; do not
 review it again. File out-of-scope findings as new issues
 (`gh issue create ... --body-file`) instead of fixing them here; never add the label named by
 `issues.requireLabel` in `.claude/project.json`, only the owner approves work. When a bug you file was introduced
