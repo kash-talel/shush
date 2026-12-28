@@ -85,18 +85,18 @@ function Write-StepResult([string]$name, [int]$secs, [int]$code, [string[]]$out,
     return $false
 }
 
-# Starts a "parallel" step; Complete-Step waits for it. Its output goes to a file, so nothing blocks on a full pipe.
+# Starts a "parallel" step; Complete-Step waits for it. Its output is read as it comes, so nothing blocks on a full pipe.
 function Start-Step($step) {
-    $log = [IO.Path]::GetTempFileName()
-    $i = New-Object Diagnostics.ProcessStartInfo 'cmd.exe', "/d /s /c `"( $($step.cmd) ) > `"$log`" 2>&1`""
+    $i = New-Object Diagnostics.ProcessStartInfo 'cmd.exe', "/d /s /c `"$($step.cmd)`""
     $i.WorkingDirectory = Join-Path $root ([string]$step.dir)
     $i.UseShellExecute = $false
-    return [pscustomobject]@{ Step = $step; Log = $log; Process = [Diagnostics.Process]::Start($i) }
+    $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($i)
+    return [pscustomobject]@{ Step = $step; Process = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
 }
 function Complete-Step($run) {
     $run.Process.WaitForExit()
-    $out = [IO.File]::ReadAllLines($run.Log)
-    Remove-Item -LiteralPath $run.Log -ErrorAction SilentlyContinue
+    $out = @(($run.Out.Result + "`n" + $run.Err.Result).TrimEnd() -split "`r?`n")
     $secs = [int]($run.Process.ExitTime - $run.Process.StartTime).TotalSeconds
     return Write-StepResult ([string]$run.Step.name) $secs $run.Process.ExitCode $out ([string]$run.Step.filter)
 }
@@ -114,11 +114,17 @@ if ($Test) {
 }
 
 $ok = $true
-$beside = @(@($v.steps) | Where-Object { $_.parallel -eq $true } | ForEach-Object { Start-Step $_ })
-foreach ($s in @(@($v.steps) | Where-Object { $_.parallel -ne $true })) {
-    $ok = (Invoke-Step ([string]$s.name) ([string]$s.cmd) ([string]$s.dir) ([string]$s.filter)) -and $ok
+$beside = New-Object Collections.ArrayList
+try {
+    foreach ($s in @(@($v.steps) | Where-Object { $_.parallel -eq $true })) { [void]$beside.Add((Start-Step $s)) }
+    foreach ($s in @(@($v.steps) | Where-Object { $_.parallel -ne $true })) {
+        $ok = (Invoke-Step ([string]$s.name) ([string]$s.cmd) ([string]$s.dir) ([string]$s.filter)) -and $ok
+    }
+    foreach ($b in $beside) { $ok = (Complete-Step $b) -and $ok }
+} finally {
+    # Only when something threw above: do not leave a check running behind.
+    foreach ($b in $beside) { if (-not $b.Process.HasExited) { & cmd /c "taskkill /T /F /PID $($b.Process.Id) >nul 2>&1" } }
 }
-foreach ($b in $beside) { $ok = (Complete-Step $b) -and $ok }
 
 if ($ok) { Write-Output 'verify: all passed'; exit 0 }
 Write-Output 'verify: FAILED (fix, then rerun; use -Test <name> to re-check one test)'

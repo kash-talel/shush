@@ -4,7 +4,8 @@
 #   Get-Claim $n       -> $null, or the text "since HH:mm" while another run holds issue $n
 #   Set-Claim $n       -> $true when this run now holds it, $false when another run got there first
 #   Remove-Claim $n    (issue-finish.ps1)
-#   Get-ReportFile $n $role   where the run's agents leave their reports (issue-report.ps1)
+#   Get-ClaimRun $n    -> the id of the run that holds issue $n, or ''
+#   Get-ReportFile $n $run $role   where that run's agents leave their reports (issue-report.ps1)
 #
 # A claim is a file in the shared git dir naming the Claude process that made it. It ends when that
 # process does, after $ClaimHours, or when issue-finish.ps1 removes it. A run stopped by hand in a
@@ -13,11 +14,10 @@
 $ClaimHours = 8
 
 function Get-ClaimFile([int]$n) { return Join-Path (Get-KitLockDir) "claim-$n.json" }
-function Get-ReportFile([int]$n, [string]$role) { return Join-Path (Get-KitLockDir) "report-$n-$role.txt" }
-
-# How long ago issue $n was taken, or $null.
-function Get-ClaimAge([int]$n) {
-    try { return [datetimeoffset]::Now - [datetimeoffset](([IO.File]::ReadAllText((Get-ClaimFile $n)) | ConvertFrom-Json).at) } catch { return $null }
+function Get-ReportFile([int]$n, [string]$run, [string]$role) { return Join-Path (Get-KitLockDir) "report-$n-$run-$role.txt" }
+function Get-ClaimRun([int]$n) {
+    if (-not (Get-Claim $n)) { return '' }
+    try { return [string]([IO.File]::ReadAllText((Get-ClaimFile $n)) | ConvertFrom-Json).run } catch { return '' }
 }
 
 # The Claude process above this script: @{ id; started }, or $null when there is none.
@@ -53,11 +53,11 @@ function Read-Claim([string]$f) {
 
 function Set-Claim([int]$n, [switch]$Force) {
     $me = Get-ClaudeProcess; $claimFile = Get-ClaimFile $n   # before the lock: they start processes
-    $oldReports = Get-ReportFile $n '*'
+    $oldReports = Get-ReportFile $n '*' '*'; $run = [guid]::NewGuid().ToString('N').Substring(0, 8)
     return Invoke-Exclusive -Name 'claims' -Action {
         if (-not $Force -and (Read-Claim $claimFile)) { return $false }
-        Remove-Item -Path $oldReports -Force -ErrorAction SilentlyContinue   # an earlier run's: this run waits for its own
-        [IO.File]::WriteAllText($claimFile, (@{ at = [datetimeoffset]::Now.ToString('o'); pid = $me.id; started = $me.started } | ConvertTo-Json -Compress))
+        Remove-Item -Path $oldReports -Force -ErrorAction SilentlyContinue   # earlier runs'
+        [IO.File]::WriteAllText($claimFile, (@{ at = [datetimeoffset]::Now.ToString('o'); pid = $me.id; started = $me.started; run = $run } | ConvertTo-Json -Compress))
         return $true
     }
 }

@@ -1,8 +1,8 @@
 {
     "kit":  "claude-setup",
-    "commit":  "7fb5be076d854cd9e66fe5d250330b034d44b6cd",
+    "commit":  "060c4dd4a2cb7d7b5b8ee0fdfcbd34036d903b14",
     "dirty":  false,
-    "synced":  "2026-12-28T20:59:29Z",
+    "synced":  "2026-12-28T21:52:49Z",
     "files":  [
                   {
                       "path":  ".claude/scripts/agy-gate.ps1",
@@ -22,7 +22,7 @@
                   },
                   {
                       "path":  ".claude/scripts/Claim.ps1",
-                      "sha256":  "5E302AF5ECFFFB40C5B5EE9E4A8744F70E89F2D2B293F7848892FBFADB0E3982"
+                      "sha256":  "68457EC06AD6C9C1AA8422E05B64BE7E55126C5DD6902F2C42C72CF777BF3BAE"
                   },
                   {
                       "path":  ".claude/scripts/Guard.ps1",
@@ -58,15 +58,15 @@
                   },
                   {
                       "path":  ".claude/scripts/issue-finish.ps1",
-                      "sha256":  "A9951D7F892E070D3D821FC8426C1325606DAFD8F49D33449E3C7A484F63164B"
+                      "sha256":  "FA1E752E89F01BBB83E07732FC133EB8C3D4B268B5CE58B471349BE6BC6A6789"
                   },
                   {
                       "path":  ".claude/scripts/issue-next.ps1",
-                      "sha256":  "6FE28122BE681ABE55615459020F393E03F735D1C2A0256AD7D15771518C57BA"
+                      "sha256":  "95292A1303B6474F66998263997EC952D2724B33DB6A0F02A411EEE4C2BFD75C"
                   },
                   {
                       "path":  ".claude/scripts/issue-report.ps1",
-                      "sha256":  "F2E10F9FE726D8FA678E647ED29090A2D00AB7723ECD67813092F61248E13747"
+                      "sha256":  "09A5128FF7B6E9E1F54181C10B58CC85C6DC72C6A64A2151D0CC71470A59C23A"
                   },
                   {
                       "path":  ".claude/scripts/issue-worktree.ps1",
@@ -98,7 +98,7 @@
                   },
                   {
                       "path":  ".claude/scripts/verify.ps1",
-                      "sha256":  "5E883D4CDEE7584291F415297FBFBF0B39DB04B5717CC773BAC12988B5F8473A"
+                      "sha256":  "64ADA93E2621254A94CF841081DF71FAD1AF6FE0405D1AF9C398D6A774AA42A1"
                   },
                   {
                       "path":  ".claude/agents/issue-dispatcher.md",
@@ -114,7 +114,7 @@
                   },
                   {
                       "path":  ".claude/skills/issue/SKILL.md",
-                      "sha256":  "69AC309BCAA06A29A2E8AB4A6FBD7CB69BCE882CF106BE77DEDA24C5D047B7E6"
+                      "sha256":  "0DA46F78CDFABF46F36060C5F96C0A8BBF26DCF6E6911FC1FB23C5FF76EBB0DF"
                   },
                   {
                       "path":  ".claude/commands/routing.md",
