@@ -539,16 +539,19 @@ mod sys {
         bytes_read.min(buf.len())
     }
 
-    /// Every offset in `bytes` where `needle` starts, overlapping matches included.
+    /// Calls `found` with every offset in `bytes` where `needle` starts, overlapping
+    /// matches included.
+    ///
+    /// Must not allocate: a heap allocation during a scan could reuse, and so
+    /// overwrite, the freed block that holds the leak the scan is looking for.
     ///
     /// Skips blocks without the needle's first byte. `contains` on bytes is a fast
     /// search inside the prebuilt standard library, while a loop over every offset
     /// is unoptimised in test builds and made the scanner tests take over a minute.
-    pub(super) fn find_all(bytes: &[u8], needle: &[u8]) -> Vec<usize> {
+    pub(super) fn find_all(bytes: &[u8], needle: &[u8], mut found: impl FnMut(usize)) {
         const BLOCK: usize = 128;
-        let mut found = Vec::new();
         let Some(first) = needle.first() else {
-            return found;
+            return;
         };
         for (n, block) in bytes.chunks(BLOCK).enumerate() {
             if !block.contains(first) {
@@ -557,11 +560,10 @@ mod sys {
             for (i, byte) in block.iter().enumerate() {
                 let at = n * BLOCK + i;
                 if byte == first && bytes[at..].starts_with(needle) {
-                    found.push(at);
+                    found(at);
                 }
             }
         }
-        found
     }
 
     /// Counts matches in the readable parts of `[start, end)`, reading through
@@ -579,14 +581,16 @@ mod sys {
         let chunk_start = chunk.as_ptr() as usize;
         let chunk_end = chunk_start + chunk.len();
         let search = |address: usize, bytes: &[u8]| {
-            find_all(bytes, needle)
-                .into_iter()
-                .filter(|&i| {
-                    let at = address + i;
-                    !(at >= needle_start && at < needle_end)
-                        && !(at < chunk_end && at + needle.len() > chunk_start)
-                })
-                .count()
+            let mut matches = 0;
+            find_all(bytes, needle, |i| {
+                let at = address + i;
+                if !(at >= needle_start && at < needle_end)
+                    && !(at < chunk_end && at + needle.len() > chunk_start)
+                {
+                    matches += 1;
+                }
+            });
+            matches
         };
 
         let mut count = 0;
@@ -949,15 +953,13 @@ mod tests {
                     let plain: Vec<usize> = (0..end)
                         .filter(|&i| hay[i..end].starts_with(needle))
                         .collect();
-                    assert_eq!(
-                        sys::find_all(&hay[..end], needle),
-                        plain,
-                        "{start} {len} {end}"
-                    );
+                    let mut found = Vec::new();
+                    sys::find_all(&hay[..end], needle, |at| found.push(at));
+                    assert_eq!(found, plain, "{start} {len} {end}");
                 }
             }
         }
-        assert!(sys::find_all(&hay, &[]).is_empty());
+        sys::find_all(&hay, &[], |at| panic!("empty needle matched at {at}"));
     }
 
     /// The range holds a page that cannot be read, as when a page changes between
