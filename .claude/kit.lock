@@ -1,8 +1,8 @@
 {
     "kit":  "claude-setup",
-    "commit":  "e163bafbdff67d274081c0900bddfc2995f2d034",
+    "commit":  "cd2bb26b825d4d87f2b47ed9b81a795fbe71d8cb",
     "dirty":  false,
-    "synced":  "2026-12-28T17:17:34Z",
+    "synced":  "2026-12-28T18:30:04Z",
     "files":  [
                   {
                       "path":  ".claude/scripts/agy-gate.ps1",
@@ -94,7 +94,7 @@
                   },
                   {
                       "path":  ".claude/scripts/verify.ps1",
-                      "sha256":  "B834E84FC095BB11053308B7895397315E9E6B0C48F17C6D116C81AE41655EDC"
+                      "sha256":  "5E883D4CDEE7584291F415297FBFBF0B39DB04B5717CC773BAC12988B5F8473A"
                   },
                   {
                       "path":  ".claude/agents/issue-dispatcher.md",

@@ -12,6 +12,8 @@
 #   "verify": {
 #     "env": ".claude/scripts/issue-env.ps1",        optional, dot-sourced first (PATH, ports, ...)
 #     "steps": [ { "name": "cargo test", "cmd": "cargo test -q", "dir": "", "filter": "rust-test" } ],
+#     A step with "parallel": true starts first and runs beside the others. Only for a check that
+#     shares no files or locks with them (a type check beside cargo, never two cargo builds).
 #     "quickTest": { "cmd": "cargo test -q {filter}", "filter": "rust-test" }
 #   }
 # filter: what to print on failure. "head" (first 80 lines), "clippy", "rust-test",
@@ -70,7 +72,10 @@ function Invoke-Step([string]$name, [string]$cmd, [string]$dir, [string]$filter)
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Push-Location (Join-Path $root $dir)
     try { $out = @(& cmd /c "$cmd 2>&1"); $code = $LASTEXITCODE } finally { Pop-Location }
-    $secs = [int]$sw.Elapsed.TotalSeconds
+    return Write-StepResult $name ([int]$sw.Elapsed.TotalSeconds) $code $out $filter
+}
+
+function Write-StepResult([string]$name, [int]$secs, [int]$code, [string[]]$out, [string]$filter) {
     # [Console] writes, not Write-Output: the function's return value must stay a lone bool.
     if ($code -eq 0) { [Console]::WriteLine("ok   $name (${secs}s)"); return $true }
     [Console]::WriteLine("FAIL $name (${secs}s, exit $code)")
@@ -78,6 +83,22 @@ function Invoke-Step([string]$name, [string]$cmd, [string]$dir, [string]$filter)
     if ($lines.Count -eq 0) { $lines = $out | Select-Object -Last 60 }
     $lines | Select-Object -First 150 | ForEach-Object { [Console]::WriteLine("     $_") }
     return $false
+}
+
+# Starts a "parallel" step; Complete-Step waits for it. Its output goes to a file, so nothing blocks on a full pipe.
+function Start-Step($step) {
+    $log = [IO.Path]::GetTempFileName()
+    $i = New-Object Diagnostics.ProcessStartInfo 'cmd.exe', "/d /s /c `"( $($step.cmd) ) > `"$log`" 2>&1`""
+    $i.WorkingDirectory = Join-Path $root ([string]$step.dir)
+    $i.UseShellExecute = $false
+    return [pscustomobject]@{ Step = $step; Log = $log; Process = [Diagnostics.Process]::Start($i) }
+}
+function Complete-Step($run) {
+    $run.Process.WaitForExit()
+    $out = [IO.File]::ReadAllLines($run.Log)
+    Remove-Item -LiteralPath $run.Log -ErrorAction SilentlyContinue
+    $secs = [int]($run.Process.ExitTime - $run.Process.StartTime).TotalSeconds
+    return Write-StepResult ([string]$run.Step.name) $secs $run.Process.ExitCode $out ([string]$run.Step.filter)
 }
 
 # Policy self-check (cheap, so it runs on every code run, -Test included; a docs-only run
@@ -93,9 +114,11 @@ if ($Test) {
 }
 
 $ok = $true
-foreach ($s in @($v.steps)) {
+$beside = @(@($v.steps) | Where-Object { $_.parallel -eq $true } | ForEach-Object { Start-Step $_ })
+foreach ($s in @(@($v.steps) | Where-Object { $_.parallel -ne $true })) {
     $ok = (Invoke-Step ([string]$s.name) ([string]$s.cmd) ([string]$s.dir) ([string]$s.filter)) -and $ok
 }
+foreach ($b in $beside) { $ok = (Complete-Step $b) -and $ok }
 
 if ($ok) { Write-Output 'verify: all passed'; exit 0 }
 Write-Output 'verify: FAILED (fix, then rerun; use -Test <name> to re-check one test)'

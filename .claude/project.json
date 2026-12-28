@@ -265,6 +265,7 @@
       {
         "name": "npm run check",
         "cmd": "npm run check --silent",
+        "parallel": true,
         "dir": "src",
         "filter": "regex:Error|error|Warn|FAIL|fail"
       }
