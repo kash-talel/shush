@@ -146,6 +146,7 @@ enum Dl {
     Refused,
     /// Write half, then the gate closes.
     AirGap,
+    NotCompiledIn,
 }
 
 struct Src {
@@ -221,6 +222,7 @@ impl Source for Src {
                 out.write_all(half).unwrap();
                 Err(NetError::Refused("unexpected HTTP status".into()))
             }
+            Dl::NotCompiledIn => Err(NetError::NotCompiledIn),
             Dl::AirGap => {
                 out.write_all(half).unwrap();
                 Err(NetError::AirGapped)
@@ -458,6 +460,21 @@ fn air_gap_mid_download_stops_without_retry() {
     let src = Src::new(&fx, fx.feed("0.2.0"), vec![Dl::AirGap]);
     assert_eq!(code(run(&fx, &src, &d, "0.2.0")), "UPDATE_AIR_GAPPED");
     assert_eq!(src.downloads.get(), 1, "no further connection");
+    assert_clean(&d);
+}
+
+#[test]
+fn no_network_build_refusals_are_air_gap_errors() {
+    let why = NetError::NotCompiledIn.to_string();
+    let f = fetch_fail(NetError::NotCompiledIn);
+    assert_eq!((f.code, &f.message), ("UPDATE_AIR_GAPPED", &why));
+
+    let fx = Fx::new();
+    let d = dirs();
+    let src = Src::new(&fx, fx.feed("0.2.0"), vec![Dl::NotCompiledIn]);
+    let f = run(&fx, &src, &d, "0.2.0").map(|_| ()).unwrap_err();
+    assert_eq!((f.code, &f.message), ("UPDATE_AIR_GAPPED", &why));
+    assert_eq!(src.downloads.get(), 1, "no retry");
     assert_clean(&d);
 }
 

@@ -203,6 +203,31 @@ fn rollback_and_wrong_keys_fail() {
     ));
 }
 
+/// What the gate answers in a build without the `network` feature, testable in every build.
+struct NotCompiled;
+
+impl Fetch for NotCompiled {
+    fn get(&self, _path: &str, _max: usize) -> Result<Vec<u8>, NetError> {
+        Err(NetError::NotCompiledIn)
+    }
+}
+
+#[test]
+fn no_network_build_reports_air_gap_not_a_fetch_failure() {
+    let fx = Fx::new();
+    let st = UpdateState::default();
+    let r = check(&NotCompiled, &fx.anchors(), "0.1.2", None, NOW);
+    assert_eq!(
+        r,
+        UpdateStatus::Failed {
+            code: "UPDATE_AIR_GAPPED",
+            message: NetError::NotCompiledIn.to_string(),
+        }
+    );
+    assert!(!st.record_check(r, NOW));
+    assert_eq!(st.snapshot(), (UpdateStatus::Unchecked, None));
+}
+
 #[test]
 fn fetch_failures_and_air_gap_are_failures() {
     let fx = Fx::new();
