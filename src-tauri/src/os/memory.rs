@@ -539,6 +539,31 @@ mod sys {
         bytes_read.min(buf.len())
     }
 
+    /// Every offset in `bytes` where `needle` starts, overlapping matches included.
+    ///
+    /// Skips blocks without the needle's first byte. `contains` on bytes is a fast
+    /// search inside the prebuilt standard library, while a loop over every offset
+    /// is unoptimised in test builds and made the scanner tests take over a minute.
+    pub(super) fn find_all(bytes: &[u8], needle: &[u8]) -> Vec<usize> {
+        const BLOCK: usize = 128;
+        let mut found = Vec::new();
+        let Some(first) = needle.first() else {
+            return found;
+        };
+        for (n, block) in bytes.chunks(BLOCK).enumerate() {
+            if !block.contains(first) {
+                continue;
+            }
+            for (i, byte) in block.iter().enumerate() {
+                let at = n * BLOCK + i;
+                if byte == first && bytes[at..].starts_with(needle) {
+                    found.push(at);
+                }
+            }
+        }
+        found
+    }
+
     /// Counts matches in the readable parts of `[start, end)`, reading through
     /// `chunk`. A page may have changed protection or been decommitted since it
     /// was queried, so a chunk that cannot be read whole is read page by page
@@ -554,14 +579,12 @@ mod sys {
         let chunk_start = chunk.as_ptr() as usize;
         let chunk_end = chunk_start + chunk.len();
         let search = |address: usize, bytes: &[u8]| {
-            bytes
-                .windows(needle.len())
-                .enumerate()
-                .filter(|&(i, window)| {
+            find_all(bytes, needle)
+                .into_iter()
+                .filter(|&i| {
                     let at = address + i;
                     !(at >= needle_start && at < needle_end)
                         && !(at < chunk_end && at + needle.len() > chunk_start)
-                        && window == needle
                 })
                 .count()
         };
@@ -903,6 +926,38 @@ mod tests {
         }
         assert!(!sys::is_scannable(PAGE_NOACCESS));
         assert!(!sys::is_scannable(PAGE_EXECUTE));
+    }
+
+    /// The block-skipping search must find exactly what comparing at every offset finds.
+    #[cfg(windows)]
+    #[test]
+    fn find_all_matches_a_plain_search() {
+        // A small alphabet, so partial, overlapping and block-crossing matches are common.
+        let mut state = 0x2545_F491u32;
+        let mut hay = vec![0u8; 5000];
+        for b in &mut hay {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *b = (state % 3) as u8;
+        }
+        hay[1000..2000].fill(9); // Blocks without the first byte are skipped.
+        for start in [0, 1, 127, 128, 129, 255, 990, 1995, 4990, 4999] {
+            for len in [1, 2, 3, 7, 40, 130, 300] {
+                let needle = &hay[start..(start + len).min(hay.len())];
+                for end in [0, 1, 127, 128, 129, 2500, hay.len()] {
+                    let plain: Vec<usize> = (0..end)
+                        .filter(|&i| hay[i..end].starts_with(needle))
+                        .collect();
+                    assert_eq!(
+                        sys::find_all(&hay[..end], needle),
+                        plain,
+                        "{start} {len} {end}"
+                    );
+                }
+            }
+        }
+        assert!(sys::find_all(&hay, &[]).is_empty());
     }
 
     /// The range holds a page that cannot be read, as when a page changes between
