@@ -18,6 +18,7 @@
     label,
     expanded,
     controls,
+    disabled = false,
     element = $bindable(),
     onclick,
     onshudderend,
@@ -34,6 +35,8 @@
     label?: string;
     expanded?: boolean;
     controls?: string;
+    /** Announced as unavailable but still focusable: `onclick` has to ignore the click. */
+    disabled?: boolean;
     element?: HTMLElement;
     onclick?: (event: MouseEvent) => void;
     onshudderend?: () => void;
@@ -96,6 +99,7 @@
   aria-hidden={onclick ? undefined : "true"}
   aria-expanded={onclick ? expanded : undefined}
   aria-controls={onclick ? controls : undefined}
+  aria-disabled={onclick && disabled ? true : undefined}
   class={["stage", onclick && "interactive", open ? "open" : "sealed", shudder && "shudder"]}
   style:--size={typeof size === "number" ? `${size}px` : size}
   style:--tray="url({tray})"

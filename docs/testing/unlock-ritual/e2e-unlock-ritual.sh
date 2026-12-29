@@ -58,6 +58,15 @@ $D click "#unseal" >/dev/null; sleep 1
 check "resealed via case click: lid closed, form inert" "($lid === 'none' || $lid === 'matrix(1, 0, 0, 1, 0, 0)') && $form.inert"
 check "password was cleared on case-click reseal" "document.querySelector('#master-password').value === ''"
 
+echo "--- double-clicks on the case (issue #353)"
+# el.click() has detail 0; a real double-click presses (and focuses) the case twice, with detail 1 and 2.
+dbl="(async () => { for (const detail of [1, 2]) { const c = document.querySelector('#unseal'); c.focus(); c.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })); await new Promise((r) => setTimeout(r, 80)); } })()"
+$D eval "$dbl" >/dev/null; sleep 1
+check "double-click on the sealed case leaves it open" "!$form.inert"
+check "double-click on the sealed case ends in the password field" "document.activeElement?.id === 'master-password'"
+$D eval "$dbl" >/dev/null; sleep 1
+check "double-click on the open case leaves it sealed" "$form.inert"
+
 # Re-open for the remainder of the test
 $D click "#unseal" >/dev/null; sleep 1.4
 
