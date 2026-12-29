@@ -4,7 +4,9 @@
 #         -Force: take the named issue although another /issue run holds it (see Claim.ps1).
 #
 # Output fields: action, number, title, runner, target, model, reason, merge, merge_reason, pr,
-#                head, note.  action is one of:
+#                head, note, and for dispatch/review/resume-pr report_command: the start of the
+#                issue-report.ps1 command of this run, for the dispatcher and its agents.
+#                action is one of:
 #   dispatch   run the routed runner on the issue (no PR exists yet)
 #   review     an open PR labelled ai-review waits for the pr-reviewer (pr is set)
 #   resume-pr  an open, unlabelled PR exists for the issue: try merge-pr.ps1 / agy-gate.ps1 first
@@ -69,6 +71,11 @@ function Out-Result($issue, [string]$action, $pr, [string]$note) {
     }
     $o.pr = if ($pr) { [int]$pr.number } else { $null }
     $o.head = if ($pr) { [string]$pr.headRefName } else { $null }
+    if ($issue -and $action -in 'dispatch', 'review', 'resume-pr') {
+        # Absolute: an agent on a branch older than the script still finds it.
+        $script = (Join-Path $PSScriptRoot 'issue-report.ps1').Replace('\', '/')
+        $o.report_command = "powershell -NoProfile -File ""$script"" -Id $($issue.number)-$(Get-ClaimRun ([int]$issue.number))"
+    }
     $o.note = (@($note, $slotNote) | Where-Object { $_ }) -join '; '
     [pscustomobject]$o | ConvertTo-Json -Compress
     exit 0

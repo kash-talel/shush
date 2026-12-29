@@ -7,6 +7,8 @@
 #
 # Outcomes:
 #   DONE      issue closed by a merged PR            -> worktrees removed
+#   NO_CHANGE runner said DONE with PR: none, and the issue is closed as completed (main already had
+#             it) -> success; a worktree with unpushed work is kept. Still open -> FAILED
 #   ESCALATE  PR open with needs-review              -> worktrees removed, owner question shown
 #   PENDING_MERGE  PR open, reviewer APPROVE, not merged -> issue not labelled; PR ai-review -> needs-review; merge command shown
 #   BLOCKED   runner said BLOCKED                     -> issue labelled blocked + comment
@@ -73,7 +75,7 @@ function Read-GitHub([string]$What, [scriptblock]$Call) {
     Write-Host "$line`nSETUP PROBLEM: Issue #${Number}: GitHub could not be read (gh $What failed 3 times), so the outcome is unknown.`nNothing was labelled and no worktree was removed. Check the network and 'gh auth status', then run issue-finish.ps1 again with the same arguments.`n`n$($reportText.TrimEnd())`n$line"
     exit 0
 }
-$issue = (Read-GitHub 'issue view' { gh issue view $Number --json number,title,state,closedByPullRequestsReferences }).Json
+$issue = (Read-GitHub 'issue view' { gh issue view $Number --json number,title,state,stateReason,closedByPullRequestsReferences }).Json
 $prNum = $null
 if ($f['PR'] -match '/pull/(\d+)') { $prNum = [int]$Matches[1] }
 if (-not $prNum) {
@@ -82,6 +84,12 @@ if (-not $prNum) {
     $prNum = if ($hit.Count) { [int]$hit[0].number } else { $null }
 }
 $pr = if ($prNum) { (Read-GitHub 'pr view' { gh pr view $prNum --json number,state,url,labels,headRefName,headRefOid }).Json } else { $null }
+# GitHub lists open and closed PRs as "closing" an issue too, so ask for the state of each one.
+# Not for an open issue: nothing below needs it, and a PR that cannot be read would hide the outcome.
+$linked = @($issue | Where-Object { $_.state -eq 'CLOSED' } | ForEach-Object { $_.closedByPullRequestsReferences } | Where-Object { $_ } | ForEach-Object {
+        $ref = if ($_.url) { [string]$_.url } else { [string]$_.number }
+        if ($pr -and $ref -in [string]$pr.url, [string]$pr.number) { [string]$pr.state } else { [string](Read-GitHub 'pr view' { gh pr view $ref --json state }).Json.state } })
+if ($pr) { $linked += [string]$pr.state }
 $prLabels = if ($pr) { @($pr.labels | ForEach-Object { $_.name }) } else { @() }
 
 # agy out of quota: remember it, so issue-next.ps1 gives the docs issue to Claude next time.
@@ -89,7 +97,11 @@ $agyOut = $Runner -eq 'agy' -and $status -eq 'FAILED' -and -not ($pr -and $pr.st
 if ($agyOut) { Set-AgyLimit }
 
 $outcome =
-    if ($issue.state -eq 'CLOSED' -and ((@($issue.closedByPullRequestsReferences).Count -gt 0) -or ($pr -and $pr.state -eq 'MERGED'))) { 'DONE' }
+    # NO_CHANGE: the report must say so and GitHub must agree. An open PR for the issue means work is left
+    # over. Before DONE: a reopened issue still lists the PR that was merged for it back then.
+    if ($issue.state -eq 'CLOSED' -and $issue.stateReason -eq 'COMPLETED' -and $status -eq 'DONE' -and
+        $f['PR'] -match '^none\b' -and $linked -notcontains 'OPEN') { 'NO_CHANGE' }
+    elseif ($issue.state -eq 'CLOSED' -and $linked -contains 'MERGED') { 'DONE' }
     elseif ($pr -and $pr.state -eq 'OPEN' -and $prLabels -contains 'needs-review') { 'ESCALATE' }
     elseif ($pr -and $pr.state -eq 'OPEN' -and $status -eq 'APPROVE') { 'PENDING_MERGE' }   # reviewer approved, merge not done yet
     elseif ($status -eq 'BLOCKED') { 'BLOCKED' }
@@ -210,6 +222,11 @@ switch ($outcome) {
         $lines += "$(E 0x2705) COMPLETED: Issue #$Number (""$t"") resolved by $Runner/$Target, PR merged$(if ($reviewed) { ', reviewed and verified by claude/opus' })."
         $lines += "$(E 0x1F517) PR: $url"
         if ($reviewed) { $lines += "$(E 0x1F50E) Not tested: $(if ($f['NOT TESTED']) { $f['NOT TESTED'] } else { 'none' })" }
+    }
+    'NO_CHANGE' {
+        $lines += "$(E 0x2705) COMPLETED: Issue #$Number (""$t"") resolved by $Runner/$Target, no code change needed."
+        $lines += "$(E 0x1F4DD) Why: $(if ($f['SUMMARY']) { $f['SUMMARY'] } else { 'the runner gave no reason' })"
+        $lines += "$(E 0x1F449) It was closed without a PR, so nobody reviewed it. Reopen the issue if you disagree."
     }
     'ESCALATE' {
         $lines += "$(E 0x2753) YOUR DECISION NEEDED: Issue #$Number (""$t"") by $Runner/$Target, PR open."

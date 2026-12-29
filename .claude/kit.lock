@@ -1,8 +1,8 @@
 {
     "kit":  "claude-setup",
-    "commit":  "49c58e7ba3198a5c77abf48cdfa9a8f820452699",
+    "commit":  "060c4dd4a2cb7d7b5b8ee0fdfcbd34036d903b14",
     "dirty":  false,
-    "synced":  "2026-12-27T19:17:10Z",
+    "synced":  "2026-12-28T21:52:49Z",
     "files":  [
                   {
                       "path":  ".claude/scripts/agy-gate.ps1",
@@ -22,7 +22,7 @@
                   },
                   {
                       "path":  ".claude/scripts/Claim.ps1",
-                      "sha256":  "D2DF74AB07C5E4E35643768381F408D89F81328CAA45353C5513632BF23DD4EE"
+                      "sha256":  "68457EC06AD6C9C1AA8422E05B64BE7E55126C5DD6902F2C42C72CF777BF3BAE"
                   },
                   {
                       "path":  ".claude/scripts/Guard.ps1",
@@ -58,11 +58,15 @@
                   },
                   {
                       "path":  ".claude/scripts/issue-finish.ps1",
-                      "sha256":  "C2D19935B07302C42CDBF56E24035AD10012661BE4FF6863E110DFF2755A4AD0"
+                      "sha256":  "FA1E752E89F01BBB83E07732FC133EB8C3D4B268B5CE58B471349BE6BC6A6789"
                   },
                   {
                       "path":  ".claude/scripts/issue-next.ps1",
-                      "sha256":  "6FE28122BE681ABE55615459020F393E03F735D1C2A0256AD7D15771518C57BA"
+                      "sha256":  "95292A1303B6474F66998263997EC952D2724B33DB6A0F02A411EEE4C2BFD75C"
+                  },
+                  {
+                      "path":  ".claude/scripts/issue-report.ps1",
+                      "sha256":  "09A5128FF7B6E9E1F54181C10B58CC85C6DC72C6A64A2151D0CC71470A59C23A"
                   },
                   {
                       "path":  ".claude/scripts/issue-worktree.ps1",
@@ -94,27 +98,27 @@
                   },
                   {
                       "path":  ".claude/scripts/verify.ps1",
-                      "sha256":  "B834E84FC095BB11053308B7895397315E9E6B0C48F17C6D116C81AE41655EDC"
+                      "sha256":  "64ADA93E2621254A94CF841081DF71FAD1AF6FE0405D1AF9C398D6A774AA42A1"
                   },
                   {
                       "path":  ".claude/agents/issue-dispatcher.md",
-                      "sha256":  "00368A14A664B1820B1A1A686141FFE9CFCAF51689777A01D207A6A01B8BCCCB"
+                      "sha256":  "BC1D91AC356FBDE52033E3CDC5DADD0C33EEFD528EB55414234E12AC8E768949"
                   },
                   {
                       "path":  ".claude/agents/issue-worker.md",
-                      "sha256":  "4797090D8D4B8D157DC88525FCCC4BAD13B5156D50E775128AD0A2938DCC8CD2"
+                      "sha256":  "CD6EE69EA0695B165E5C120233BAFBFE8EC32508F90CB714D9AC94D69C2BE3E1"
                   },
                   {
                       "path":  ".claude/agents/pr-reviewer.md",
-                      "sha256":  "4FED5B33ACA817845F4C3703EB1ABB4AC4FCFB1A803AA4B3762B3B9607F479B8"
+                      "sha256":  "F1F06CC2F118C02D6680243639D537484316142367263E290BB5F4D9A2C407B1"
                   },
                   {
                       "path":  ".claude/skills/issue/SKILL.md",
-                      "sha256":  "FDE1A77FF5AD544CFA04B8C1C5732AE97225AB691B197E318D63158BC442F2DD"
+                      "sha256":  "0DA46F78CDFABF46F36060C5F96C0A8BBF26DCF6E6911FC1FB23C5FF76EBB0DF"
                   },
                   {
                       "path":  ".claude/commands/routing.md",
-                      "sha256":  "0964F8D6CE350E622D141E515FC7AF842C9B89CBBF195C4B8C8C51F5589A056A"
+                      "sha256":  "77F464EC957F1C92007006B569F9DD5C27663C551D9476F03218A5F29BE5A712"
                   }
               ]
 }

@@ -22,7 +22,8 @@ below (merge only through merge-pr.ps1, never `gh pr merge`, never remove `ai-re
 
 ## Waiting on background work
 Any `run_in_background` command or background skill reports back to you with a notification.
-- Prefer the foreground: run verify.ps1 as a normal command with `timeout: 600000`. merge-pr.ps1
+- Prefer the foreground: run verify.ps1, builds and tests as normal commands with `timeout: 600000`,
+  also a slow first build. Use the background only for what cannot finish in 10 minutes. merge-pr.ps1
   can wait up to 30 minutes for CI, longer than a foreground command may run, so start it with
   `run_in_background` and act on its exit code when the notification arrives.
 - To wait for a notification, keep working on something else or end your message with one line
@@ -72,7 +73,10 @@ You are in an isolated git worktree. Never `git checkout main`, never touch the 
    manifest, run `issue-worktree.ps1 -OwnDeps` first. If `-Link` says all slots are leased, run
    `issue-worktree.ps1 -Prune` and retry once; still full → `STATUS: SETUP` (a pipeline problem, not
    the issue's: the issue is not parked, and the banner tells the owner to free a slot).
-3. Implement. For builds, app launches and app tests, follow project-rules "Environment".
+3. If main already has the fix, change nothing: comment on the issue with the evidence (file and line,
+   or the test you ran), close it with `gh issue close <NUMBER> --reason completed`, and return
+   `STATUS: DONE` with `PR: none`. Not sure, or part of it is missing → implement that part.
+   Otherwise implement. For builds, app launches and app tests, follow project-rules "Environment".
 4. Verify: `powershell -NoProfile -File .claude/scripts/verify.ps1` (the project's checks; prints
    only failures). It must end `verify: all passed`. Re-check one test with `-Test <name>`.
 
@@ -124,7 +128,9 @@ You are in an isolated git worktree. Never `git checkout main`, never touch the 
 Do not switch branches or clean up the worktree; the dispatcher does that.
 
 ## Final report
-Your last message goes back to the dispatcher. Make it exactly this, with nothing after it:
+If your prompt gives a command that saves the report, write the block below to a scratchpad file and run
+that command first: the dispatcher waits for it. Your last message goes back to the dispatcher too.
+Make it exactly this, with nothing after it:
 ```
 STATUS: DONE | REVIEW | BLOCKED | SETUP | FAILED
 ISSUE: #<NUMBER> "<TITLE>"
