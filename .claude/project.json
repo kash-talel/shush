@@ -248,6 +248,11 @@
     "env": ".claude/scripts/issue-env.ps1",
     "steps": [
       {
+        "name": "workflow lint",
+        "cmd": "python .claude/scripts/lint-workflows.py",
+        "filter": "head"
+      },
+      {
         "name": "cargo fmt --check",
         "cmd": "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
         "filter": "head"
