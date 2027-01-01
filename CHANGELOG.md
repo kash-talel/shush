@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.2](https://github.com/kash-talel/shush/compare/v0.3.1...v0.3.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **#290:** run the no-network clippy and tests in verify.ps1 ([#408](https://github.com/kash-talel/shush/issues/408)) ([37f2082](https://github.com/kash-talel/shush/commit/37f2082a5270502bcc10da4110cea977cd32b848))
+* **#291:** lint workflow YAML in verify.ps1 ([#410](https://github.com/kash-talel/shush/issues/410)) ([cc62855](https://github.com/kash-talel/shush/commit/cc628552e4947d7dd537f614006096a79abd75c3))
+* **#294:** keep the action's error when a browser card refresh fails ([#412](https://github.com/kash-talel/shush/issues/412)) ([8634564](https://github.com/kash-talel/shush/commit/863456403cc26bb050a91552648e23226acbb9e4))
+* **#298:** share the LocalFree wrapper and SDDL conversion ([#413](https://github.com/kash-talel/shush/issues/413)) ([b9c72b6](https://github.com/kash-talel/shush/commit/b9c72b610d3ca49984d17c9c584f2dd344c9fde0))
+* **#414:** keep the pipe name held when accepting a client fails ([#415](https://github.com/kash-talel/shush/issues/415)) ([adff578](https://github.com/kash-talel/shush/commit/adff5788a1d709b6c7a295cd38821aa1ccfd93d5))
+
 ## [0.3.1](https://github.com/kash-talel/shush/compare/v0.3.0...v0.3.1) (2027-01-01)
 
 
