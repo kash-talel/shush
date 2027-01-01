@@ -14,7 +14,7 @@
 #                  command), then prints one of
 #                    READY <path>   the report, followed by its text
 #                    WAITING ...    not there yet: run the same command again
-#                    LOST ...       nothing for $LostHours hours, or another run holds the issue now: give up
+#                    LOST ...       nothing in $LostHours hours of waiting, or another run holds the issue now: give up
 #   -Run "<script>.ps1 -Pr N [-Review]"   the dispatcher, in the background: runs merge-pr.ps1 or
 #                  agy-gate.ps1 and saves "EXIT: <code>" plus its output as the report. Exits with its code.
 #
@@ -37,7 +37,7 @@ $ErrorActionPreference = 'Stop'
 $Number = [int]($Id -split '-')[0]; $Claim = ($Id -split '-')[1]
 . (Join-Path $PSScriptRoot 'Policy.ps1')
 . (Join-Path $PSScriptRoot 'Claim.ps1')
-$LostHours = 7   # for one role; the run as a whole ends with its claim
+$LostHours = 7   # of waiting for one role, not counting the time the computer slept
 $file = Get-ReportFile $Number $Claim $Role
 function Test-Mine { return (Get-ClaimRun $Number) -eq $Claim }
 
@@ -74,29 +74,41 @@ if ($Run) {
     $out = (& powershell -NoProfile -ExecutionPolicy Bypass -File $script @more 2>&1 | Out-String -Width 4096)
     $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
-    Save-Report "EXIT: $code`n$out"
+    if (Test-Mine) { Save-Report "EXIT: $code`n$out" }
     Write-Output $out
     exit $code
 }
 
 if (-not $Wait) { Write-Output 'Nothing to do: pass -Save, -Wait or -Run'; exit 1 }
-# When this run first waited for this role: a long earlier step must not use up this one's time.
-$mark = Get-ReportFile $Number $Claim "$Role-since"
-if ((Test-Mine) -and -not (Test-Path -LiteralPath $mark)) { [IO.File]::WriteAllText($mark, [datetimeoffset]::Now.ToString('o')) }
-$until = [DateTime]::UtcNow.AddSeconds($Seconds)
+function Write-Lost([string]$why) {
+    Write-Output "LOST: $why. Nothing was labelled. If nothing works on it any more, /issue $Number force takes it up again."
+}
+$notMine = "this run no longer holds issue #$Number"
+if (-not (Test-Mine)) { Write-Lost $notMine; exit 0 }
+try { Update-Claim $Number $Claim } catch { }   # best effort: the next -Wait renews it too
+# Seconds spent waiting for this role so far. Counted, not taken from the clock: a computer that slept
+# overnight is not an agent that did nothing, and a long earlier step does not use up this one's time.
+$mark = Get-ReportFile $Number $Claim "$Role-waited"
+$waited = try { [double][IO.File]::ReadAllText($mark) } catch { 0 }
+$last = [DateTime]::UtcNow; $until = $last.AddSeconds($Seconds)
 while (-not (Test-Path -LiteralPath $file)) {
-    if ([DateTime]::UtcNow -ge $until) {
-        $since = try { [datetimeoffset]::Now - [datetimeoffset][IO.File]::ReadAllText($mark) } catch { $null }
-        if (-not $since -or $since.TotalHours -ge $LostHours -or -not (Test-Mine)) {
-            Write-Output "LOST: no $Role report for issue #$Number $(if (Test-Mine) { "after $LostHours hours" } else { 'and this run no longer holds it' }). Nothing was labelled. If nothing works on it any more, /issue $Number force takes it up again."
-        } else {
-            Write-Output "WAITING: no $Role report for issue #$Number yet ($([int]$since.TotalMinutes) min). Run this command again."
+    if ($last -ge $until) {
+        if (-not (Test-Mine)) { Write-Lost $notMine }
+        elseif ($waited -ge $LostHours * 3600) { Write-Lost "no $Role report for issue #$Number after $LostHours hours" }
+        else {
+            try { [IO.File]::WriteAllText($mark, [string][int]$waited) } catch { }
+            Write-Output "WAITING: no $Role report for issue #$Number yet ($([int][Math]::Floor($waited / 60)) min). Run this command again."
         }
         exit 0
     }
     Start-Sleep -Milliseconds 1000
+    $now = [DateTime]::UtcNow
+    $waited += [Math]::Max(0, [Math]::Min(10, ($now - $last).TotalSeconds))   # a longer step was sleep
+    $last = $now
 }
-$text = [IO.File]::ReadAllText($file)
+$text = try { [IO.File]::ReadAllText($file) } catch { $null }   # a takeover deletes it
+if (-not (Test-Mine)) { Write-Lost $notMine; exit 0 }   # taken over while the agent or command was at work
+if ($null -eq $text) { $text = [IO.File]::ReadAllText($file) }
 Write-Output "READY $file"
 Write-Output $text.TrimEnd()
 exit 0

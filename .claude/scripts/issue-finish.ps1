@@ -6,15 +6,19 @@
 #             -Target sonnet -Report <worker.txt>[,<reviewer.txt>] [-Worktree <dir>]
 #
 # Outcomes:
-#   DONE      issue closed by a merged PR            -> worktrees removed
+#   DONE      issue closed by a merged PR            -> worktrees removed (one with work that is not
+#             pushed only when the report names the merged PR: an older merge does not hold this work)
 #   NO_CHANGE runner said DONE with PR: none, and the issue is closed as completed (main already had
-#             it) -> success; a worktree with unpushed work is kept. Still open -> FAILED
-#   ESCALATE  PR open with needs-review              -> worktrees removed, owner question shown
+#             it) -> success; a worktree with unpushed work is kept. Still open -> FAILED.
+#             Merge policy `review` and not closed by a merged PR: nobody checked that claim -> issue
+#             reopened, BLOCKED
+#   ESCALATE  PR open with needs-review              -> worktrees removed (as for DONE), owner question shown
 #   PENDING_MERGE  PR open, reviewer APPROVE, not merged -> issue not labelled; PR ai-review -> needs-review; merge command shown
 #   BLOCKED   runner said BLOCKED                     -> issue labelled blocked + comment
 #   SETUP     runner or reviewer said SETUP (or hit full build slots), or agy ran out of quota
 #             -> NOT labelled (pipeline problem, not the issue's), comment + banner name the fix,
 #             so the next /issue picks the issue (or its ai-review PR) again
+#   (another run took the issue over, by the run id in a report's file name -> LOST: touches nothing)
 #   (GitHub cannot be read -> no outcome: says so, labels nothing, removes nothing)
 #   FAILED    anything else                           -> issue labelled agent-failed + comment
 # FAILED/BLOCKED worktrees are kept unless their work is fully pushed (then the PR holds it).
@@ -38,12 +42,16 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Policy.ps1')
 . (Join-Path $PSScriptRoot 'Hydrogen.ps1')   # Get-AgyLimit
 . (Join-Path $PSScriptRoot 'Claim.ps1')
-Remove-Claim $Number   # this run is over, whatever the outcome
 $main = Split-Path ([IO.Path]::GetFullPath((& git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim())) -Parent
 function E([int]$cp) { [char]::ConvertFromUtf32($cp) }   # emoji without non-ASCII source bytes
 
 # --- parse the reports: last value of each KEY wins (reviewer after runner) ---
 $Report = @($Report | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })   # -File passes "a","b" as one string
+$run = @($Report | ForEach-Object { if ((Split-Path $_ -Leaf) -match "^report-$Number-([0-9a-f]{8})-") { $Matches[1] } }) | Select-Object -First 1
+if (-not (Complete-Claim $Number $run)) {   # else the claim is gone: this run is over, whatever the outcome
+    Write-Output "LOST: another /issue run has taken over issue #$Number, so this one stopped. Nothing was labelled or removed."
+    exit 0
+}
 $f = @{}; $worktrees = New-Object System.Collections.Generic.List[string]
 $reportText = ''
 foreach ($r in $Report) {
@@ -75,7 +83,7 @@ function Read-GitHub([string]$What, [scriptblock]$Call) {
     Write-Host "$line`nSETUP PROBLEM: Issue #${Number}: GitHub could not be read (gh $What failed 3 times), so the outcome is unknown.`nNothing was labelled and no worktree was removed. Check the network and 'gh auth status', then run issue-finish.ps1 again with the same arguments.`n`n$($reportText.TrimEnd())`n$line"
     exit 0
 }
-$issue = (Read-GitHub 'issue view' { gh issue view $Number --json number,title,state,stateReason,closedByPullRequestsReferences }).Json
+$issue = (Read-GitHub 'issue view' { gh issue view $Number --json number,title,labels,state,stateReason,closedByPullRequestsReferences }).Json
 $prNum = $null
 if ($f['PR'] -match '/pull/(\d+)') { $prNum = [int]$Matches[1] }
 if (-not $prNum) {
@@ -90,6 +98,11 @@ $linked = @($issue | Where-Object { $_.state -eq 'CLOSED' } | ForEach-Object { $
         $ref = if ($_.url) { [string]$_.url } else { [string]$_.number }
         if ($pr -and $ref -in [string]$pr.url, [string]$pr.number) { [string]$pr.state } else { [string](Read-GitHub 'pr view' { gh pr view $ref --json state }).Json.state } })
 if ($pr) { $linked += [string]$pr.state }
+# $ownPr: the report names this PR, so the run's work is in it, and only that PR counts. A run that says
+# "PR: none" merged nothing, whatever was merged for the issue before. A report without a PR line (the agent
+# died) says nothing: then any merged PR of the issue counts, unless one is still open.
+$ownPr = $pr -and $f['PR'] -match "/pull/$($pr.number)\b"
+$isMerged = if ($ownPr) { $pr.state -eq 'MERGED' } elseif ($f['PR'] -match '^none\b') { $false } else { $linked -contains 'MERGED' -and $linked -notcontains 'OPEN' }
 $prLabels = if ($pr) { @($pr.labels | ForEach-Object { $_.name }) } else { @() }
 
 # agy out of quota: remember it, so issue-next.ps1 gives the docs issue to Claude next time.
@@ -101,7 +114,7 @@ $outcome =
     # over. Before DONE: a reopened issue still lists the PR that was merged for it back then.
     if ($issue.state -eq 'CLOSED' -and $issue.stateReason -eq 'COMPLETED' -and $status -eq 'DONE' -and
         $f['PR'] -match '^none\b' -and $linked -notcontains 'OPEN') { 'NO_CHANGE' }
-    elseif ($issue.state -eq 'CLOSED' -and $linked -contains 'MERGED') { 'DONE' }
+    elseif ($issue.state -eq 'CLOSED' -and $isMerged) { 'DONE' }
     elseif ($pr -and $pr.state -eq 'OPEN' -and $prLabels -contains 'needs-review') { 'ESCALATE' }
     elseif ($pr -and $pr.state -eq 'OPEN' -and $status -eq 'APPROVE') { 'PENDING_MERGE' }   # reviewer approved, merge not done yet
     elseif ($status -eq 'BLOCKED') { 'BLOCKED' }
@@ -116,10 +129,32 @@ $outcome =
             (-not $f['STATUS'] -and -not $f['VERDICT'] -and $reportText -match '(cargo target|build) slots (are|were) (all )?leased|all \d+ (cargo target|build) slots'))) { 'SETUP' }
     else { 'FAILED' }
 
+# "Already fixed" on a high-risk issue is the owner's to confirm. The worker is told to leave such an issue
+# open (issue-worker.md); this catches one that closed it all the same. Not when a merged PR closed it (someone
+# else's, during the run): the merge gate checked that one. If GitHub does not say so, it is reopened.
+$reopenNote = ''
+if ($outcome -eq 'NO_CHANGE') {
+    $policy = Get-MergePolicy $issue
+    $closer = ''
+    if ($policy.merge -eq 'review') {
+        $query = 'query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){issue(number:$n){timelineItems(last:1,itemTypes:CLOSED_EVENT){nodes{... on ClosedEvent{closer{... on PullRequest{state}}}}}}}}'
+        $text = (Invoke-Quiet { gh api graphql -F 'owner={owner}' -F 'repo={repo}' -F "n=$Number" -f "query=$query" }) -join "`n"
+        if ($LASTEXITCODE -eq 0) { try { $closer = [string]@(($text | ConvertFrom-Json).data.repository.issue.timelineItems.nodes)[0].closer.state } catch { } }
+    }
+    if ($policy.merge -eq 'review' -and $closer -ne 'MERGED') {
+        $outcome = 'BLOCKED'
+        Invoke-Quiet { gh issue reopen $Number } | Out-Null
+        $reopenNote = "The runner closed this issue as already fixed, but it needs a review ($($policy.why)) and nobody checked that. " +
+            $(if ($LASTEXITCODE -eq 0) { 'It was reopened. ' } else { 'Reopening it FAILED: please reopen it on GitHub. ' }) +
+            'Close it if you agree, or else comment what is still missing.'
+    }
+}
+
 # --- park a non-success so the next /issue moves on ---
 if ($outcome -eq 'BLOCKED' -or $outcome -eq 'FAILED') {
     $label = if ($outcome -eq 'BLOCKED') { 'blocked' } else { 'agent-failed' }
     $why = if ($f['QUESTION'] -and $f['QUESTION'] -ne 'none') { $f['QUESTION'] } elseif ($f['SUMMARY']) { $f['SUMMARY'] } else { 'the runner returned no report' }
+    if ($reopenNote) { $why = "$reopenNote`n`n$why" }
     $body = Write-BodyFile ("**/issue run $($outcome.ToLower())** ($Runner/$Target, status ``$status``).`n`n$why`n`n" +
         "Remove the ``$label`` label to let ``/issue`` pick this issue up again.")
     & gh issue edit $Number --add-label $label | Out-Null
@@ -149,7 +184,7 @@ $unsaved = @()   # the part of $kept that holds (or may hold) work the PR does n
 foreach ($wt in ($worktrees | Select-Object -Unique)) {
     if (-not (Test-Path -LiteralPath $wt)) { continue }
     $pushed = $false
-    if ($outcome -ne 'DONE') {
+    if (-not ($outcome -eq 'DONE' -and $ownPr)) {
         # A git failure must mean "keep it": empty output from a failed command is not "clean".
         $dirty = @(& git --no-optional-locks -C $wt status --porcelain 2>$null | Where-Object { -not (Test-IgnoredDirty $_) })
         $statusOk = ($LASTEXITCODE -eq 0)
@@ -157,7 +192,7 @@ foreach ($wt in ($worktrees | Select-Object -Unique)) {
         $logOk = ($LASTEXITCODE -eq 0)
         $pushed = ($statusOk -and $logOk -and $dirty.Count -eq 0 -and $unpushed.Count -eq 0)
     }
-    if ($outcome -eq 'DONE' -or $outcome -eq 'ESCALATE' -or $pushed) {
+    if (($ownPr -and $outcome -in 'DONE', 'ESCALATE') -or $pushed) {
         & powershell -NoProfile -File (Join-Path $PSScriptRoot 'issue-worktree.ps1') -Remove -Path $wt 2>$null | Out-Null
         if ($LASTEXITCODE -eq 0) { $removed += $wt } else { $kept += $wt }
     } else { $kept += $wt }
@@ -254,6 +289,7 @@ switch ($outcome) {
     default {
         $lines += "$(E 0x26A0)$(E 0xFE0F) Issue #$Number (""$t"") was not completed by $Runner/${Target}: $outcome, labelled $(if ($outcome -eq 'BLOCKED') { 'blocked' } else { 'agent-failed' })."
         $lines += "$(E 0x1F517) PR: $url"
+        if ($reopenNote) { $lines += "$(E 0x1F449) $reopenNote" }
         $lines += ''
         $lines += $reportText.TrimEnd()
         $lines += ''
