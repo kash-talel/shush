@@ -69,19 +69,16 @@ pub use imp::*;
 #[allow(unsafe_code)] // Win32 FFI; every block carries a SAFETY comment.
 mod imp {
     use super::*;
-    use std::ffi::c_void;
+    use crate::os::pipe_security::Local;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_PIPE_CONNECTED, HANDLE,
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_PIPE_CONNECTED, HANDLE,
         INVALID_HANDLE_VALUE,
     };
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1,
-    };
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows_sys::Win32::Security::{
         GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     };
@@ -119,19 +116,6 @@ mod imp {
         }
     }
 
-    /// Memory from `LocalAlloc` (SID strings, security descriptors).
-    struct Local(*mut c_void);
-    impl Drop for Local {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: allocated by the API that documented LocalFree.
-                unsafe { LocalFree(self.0 as _) };
-            }
-        }
-    }
-    // SAFETY: an immutable security descriptor; only read by the OS.
-    unsafe impl Send for Local {}
-
     /// String SID of the user running this process, e.g. `S-1-5-21-…`.
     pub fn current_user_sid() -> io::Result<String> {
         let mut token: HANDLE = 0;
@@ -162,13 +146,10 @@ mod imp {
         if unsafe { ConvertSidToStringSidW(sid, &mut s) } == 0 {
             return Err(last_error());
         }
-        let s = Local(s.cast());
-        let p = s.0.cast::<u16>();
-        // SAFETY: NUL-terminated wide string from the OS.
-        let n = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
-        // SAFETY: `n` u16s are readable.
-        let slice = unsafe { std::slice::from_raw_parts(p, n) };
-        Ok(String::from_utf16_lossy(slice))
+        // SAFETY: the OS returned a LocalAlloc'd string that nothing else frees.
+        let s = unsafe { Local::from_raw(s.cast()) };
+        // SAFETY: a NUL-terminated wide string from the OS.
+        Ok(unsafe { s.to_string_lossy() })
     }
 
     /// The per-user pipe path.
@@ -209,23 +190,10 @@ mod imp {
         /// Creates the first pipe instance. Fails with [`PipeError::NameTaken`]
         /// if any process already created this name.
         pub fn bind(name: &str) -> Result<Self, PipeError> {
-            let sddl = wide(&format!("D:P(A;;GA;;;{})", current_user_sid()?));
-            let mut sd: *mut c_void = ptr::null_mut();
-            // SAFETY: valid NUL-terminated SDDL; `sd` receives a LocalAlloc'd descriptor.
-            if unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    sddl.as_ptr(),
-                    SDDL_REVISION_1,
-                    &mut sd,
-                    ptr::null_mut(),
-                )
-            } == 0
-            {
-                return Err(last_error().into());
-            }
+            let sd = Local::from_sddl(&format!("D:P(A;;GA;;;{})", current_user_sid()?))?;
             let mut l = Self {
                 name: wide(name),
-                sd: Local(sd),
+                sd,
                 next: None,
             };
             l.next = Some(l.instance(true)?);
@@ -235,7 +203,7 @@ mod imp {
         fn instance(&self, first: bool) -> Result<File, PipeError> {
             let sa = SECURITY_ATTRIBUTES {
                 nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: self.sd.0,
+                lpSecurityDescriptor: self.sd.as_ptr(),
                 bInheritHandle: 0,
             };
             let flags = PIPE_ACCESS_DUPLEX
