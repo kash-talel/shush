@@ -29,29 +29,13 @@ pub fn remove(dir: &Path) -> io::Result<()> {
 #[cfg(windows)]
 #[allow(unsafe_code)] // Win32 FFI; every block carries a SAFETY comment.
 mod imp {
-    use std::ffi::c_void;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
-    use std::ptr;
 
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    };
+    use crate::os::pipe_security::Local;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
-
-    /// Memory from `LocalAlloc`, freed on drop.
-    struct Local(*mut c_void);
-    impl Drop for Local {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: allocated by the API that documents LocalFree.
-                unsafe { LocalFree(self.0 as _) };
-            }
-        }
-    }
 
     /// `P`: protected (nothing inherited from the parent). `OICI`: files and subfolders inherit
     /// these entries. `FA`: full access, for this user and SYSTEM only.
@@ -61,27 +45,10 @@ mod imp {
 
     pub(super) fn create(dir: &Path) -> io::Result<()> {
         let sid = crate::os::pipe::current_user_sid()?;
-        let sddl: Vec<u16> = std::ffi::OsStr::new(&sddl(&sid))
-            .encode_wide()
-            .chain([0])
-            .collect();
-        let mut sd: *mut c_void = ptr::null_mut();
-        // SAFETY: valid NUL-terminated SDDL; `sd` receives a LocalAlloc'd descriptor.
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let sd = Local(sd);
+        let sd = Local::from_sddl(&sddl(&sid))?;
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd.0,
+            lpSecurityDescriptor: sd.as_ptr(),
             bInheritHandle: 0,
         };
         let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
@@ -95,6 +62,7 @@ mod imp {
     /// The directory's DACL as SDDL (tests).
     #[cfg(test)]
     pub(super) fn dacl_sddl(dir: &Path) -> io::Result<String> {
+        use std::{ffi::c_void, ptr};
         use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
         use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 
@@ -116,7 +84,8 @@ mod imp {
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc as i32));
         }
-        descriptor_to_sddl(&Local(sd))
+        // SAFETY: a LocalAlloc'd descriptor that nothing else frees.
+        descriptor_to_sddl(&unsafe { Local::from_raw(sd) })
     }
 
     /// `sddl` as Windows itself prints it (tests). Windows abbreviates well-known SIDs, so the
@@ -124,36 +93,22 @@ mod imp {
     /// Administrator account, which GitHub's Windows runners use, comes back as `LA`.
     #[cfg(test)]
     pub(super) fn canonical_sddl(sddl: &str) -> io::Result<String> {
-        let wide: Vec<u16> = std::ffi::OsStr::new(sddl)
-            .encode_wide()
-            .chain([0])
-            .collect();
-        let mut sd: *mut c_void = ptr::null_mut();
-        // SAFETY: valid NUL-terminated SDDL; `sd` receives a LocalAlloc'd descriptor.
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                wide.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        descriptor_to_sddl(&Local(sd))
+        descriptor_to_sddl(&Local::from_sddl(sddl)?)
     }
 
     #[cfg(test)]
     fn descriptor_to_sddl(sd: &Local) -> io::Result<String> {
-        use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+        use std::ptr;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1,
+        };
         use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 
         let mut s: *mut u16 = ptr::null_mut();
         // SAFETY: `sd` is a valid descriptor; `s` receives a LocalAlloc'd wide string.
         if unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                sd.0,
+                sd.as_ptr(),
                 SDDL_REVISION_1,
                 DACL_SECURITY_INFORMATION,
                 &mut s,
@@ -163,14 +118,10 @@ mod imp {
         {
             return Err(io::Error::last_os_error());
         }
-        let s = Local(s.cast());
-        let p = s.0.cast::<u16>();
-        // SAFETY: NUL-terminated wide string from the OS.
-        let n = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
-        // SAFETY: `n` u16s are readable.
-        Ok(String::from_utf16_lossy(unsafe {
-            std::slice::from_raw_parts(p, n)
-        }))
+        // SAFETY: the OS returned a LocalAlloc'd string that nothing else frees.
+        let s = unsafe { Local::from_raw(s.cast()) };
+        // SAFETY: a NUL-terminated wide string from the OS.
+        Ok(unsafe { s.to_string_lossy() })
     }
 }
 
