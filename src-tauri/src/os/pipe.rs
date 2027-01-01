@@ -7,6 +7,9 @@
 //!   the name already exists, someone else got there first (squatting):
 //!   [`PipeListener::bind`] fails with [`PipeError::NameTaken`] and shush
 //!   serves nothing.
+//! - The listener holds at least one instance of the name from
+//!   [`PipeListener::bind`] until it is dropped, also when accepting fails, so
+//!   nobody can take the name in between.
 //! - Each side can ask for the peer's process id and executable path
 //!   ([`PipeConn::client_image`], [`server_image`]) and refuse a stranger.
 //!
@@ -75,8 +78,8 @@ mod imp {
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_PIPE_CONNECTED, HANDLE,
-        INVALID_HANDLE_VALUE,
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
+        HANDLE, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows_sys::Win32::Security::{
@@ -86,7 +89,7 @@ mod imp {
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
         GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
@@ -183,7 +186,9 @@ mod imp {
     pub struct PipeListener {
         name: Vec<u16>,
         sd: Local,
-        next: Option<File>,
+        /// The instance the next client connects to. Always present: it is
+        /// what keeps the name ours while no connection is open.
+        next: File,
     }
 
     impl PipeListener {
@@ -191,19 +196,15 @@ mod imp {
         /// if any process already created this name.
         pub fn bind(name: &str) -> Result<Self, PipeError> {
             let sd = Local::from_sddl(&format!("D:P(A;;GA;;;{})", current_user_sid()?))?;
-            let mut l = Self {
-                name: wide(name),
-                sd,
-                next: None,
-            };
-            l.next = Some(l.instance(true)?);
-            Ok(l)
+            let name = wide(name);
+            let next = Self::instance(&name, &sd, true)?;
+            Ok(Self { name, sd, next })
         }
 
-        fn instance(&self, first: bool) -> Result<File, PipeError> {
+        fn instance(name: &[u16], sd: &Local, first: bool) -> Result<File, PipeError> {
             let sa = SECURITY_ATTRIBUTES {
                 nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: self.sd.as_ptr(),
+                lpSecurityDescriptor: sd.as_ptr(),
                 bInheritHandle: 0,
             };
             let flags = PIPE_ACCESS_DUPLEX
@@ -215,7 +216,7 @@ mod imp {
             // SAFETY: valid name and security attributes that outlive the call.
             let h = unsafe {
                 CreateNamedPipeW(
-                    self.name.as_ptr(),
+                    name.as_ptr(),
                     flags,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                     PIPE_UNLIMITED_INSTANCES,
@@ -241,20 +242,56 @@ mod imp {
         }
 
         /// Blocks until a client connects, then returns that connection and
-        /// prepares the next instance.
+        /// prepares the next instance. A client that left before it was
+        /// accepted is skipped. On error the name stays held and the listener
+        /// can be used again.
         pub fn accept(&mut self) -> Result<PipeConn, PipeError> {
-            let pipe = match self.next.take() {
-                Some(p) => p,
-                None => self.instance(false)?,
-            };
-            // SAFETY: a valid pipe handle; synchronous (no OVERLAPPED).
-            let ok = unsafe { ConnectNamedPipe(pipe.as_raw_handle() as HANDLE, ptr::null_mut()) };
-            // SAFETY: plain call.
-            if ok == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
-                return Err(last_error().into());
+            loop {
+                let h = self.next.as_raw_handle() as HANDLE;
+                // SAFETY: a valid pipe handle; synchronous (no OVERLAPPED).
+                if unsafe { ConnectNamedPipe(h, ptr::null_mut()) } != 0 {
+                    break;
+                }
+                // SAFETY: plain call.
+                match unsafe { GetLastError() } {
+                    ERROR_PIPE_CONNECTED => break,
+                    // The client already closed its end: reuse the instance.
+                    ERROR_NO_DATA => self.disconnect()?,
+                    code => {
+                        // Best effort; the connect error is the one to report.
+                        let _ = self.disconnect();
+                        return Err(io::Error::from_raw_os_error(code as i32).into());
+                    }
+                }
             }
-            self.next = Some(self.instance(false)?);
-            Ok(PipeConn { pipe })
+            match Self::instance(&self.name, &self.sd, false) {
+                Ok(next) => Ok(PipeConn {
+                    pipe: std::mem::replace(&mut self.next, next),
+                }),
+                Err(e) => {
+                    // No replacement: drop the client, not the instance.
+                    let _ = self.disconnect();
+                    Err(e)
+                }
+            }
+        }
+
+        /// Replaces the pending instance with a fresh one; fails while new
+        /// instances cannot be created. The old one is closed only after the
+        /// new one exists, so the name stays held.
+        pub fn rearm(&mut self) -> Result<(), PipeError> {
+            self.next = Self::instance(&self.name, &self.sd, false)?;
+            Ok(())
+        }
+
+        /// Returns the pending instance to the not-connected state, keeping its
+        /// handle (and so the name).
+        fn disconnect(&self) -> io::Result<()> {
+            // SAFETY: a valid server-side pipe handle.
+            if unsafe { DisconnectNamedPipe(self.next.as_raw_handle() as HANDLE) } == 0 {
+                return Err(last_error());
+            }
+            Ok(())
         }
     }
 
@@ -352,6 +389,86 @@ mod imp {
             let server = std::fs::canonicalize(server).unwrap();
             assert!(server.as_os_str().eq_ignore_ascii_case(me.as_os_str()));
             assert_eq!(reply, b"{\"pong\":1}");
+        }
+
+        /// Connects once the listener offers a free instance.
+        fn connect_when_free(name: &str) -> File {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match connect(name) {
+                    Ok(c) => return c,
+                    Err(e) => assert!(std::time::Instant::now() < deadline, "connect: {e}"),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+
+        fn assert_name_held(name: &str) {
+            assert!(matches!(
+                PipeListener::bind(name),
+                Err(PipeError::NameTaken)
+            ));
+        }
+
+        #[test]
+        fn early_disconnect_is_skipped_and_name_stays_held() {
+            let name = test_name("early");
+            let mut l = PipeListener::bind(&name).unwrap();
+            drop(connect(&name).unwrap());
+            let client_name = name.clone();
+            let client = std::thread::spawn(move || {
+                let mut c = connect_when_free(&client_name);
+                write_frame(&mut c, b"{}", MAX_REQUEST).unwrap();
+                c
+            });
+            let mut conn = l.accept().unwrap();
+            let req = read_frame(&mut conn.pipe, MAX_REQUEST).unwrap().unwrap();
+            assert_eq!(&**req, b"{}");
+            drop(client.join().unwrap());
+            drop(conn);
+            assert_name_held(&name);
+        }
+
+        #[test]
+        fn failed_replacement_instance_keeps_the_name() {
+            let name = test_name("noinst");
+            let mut l = PipeListener::bind(&name).unwrap();
+            let client = connect(&name).unwrap();
+            // Make creating the next instance fail.
+            let real_name = std::mem::replace(&mut l.name, wide("not a pipe name"));
+            assert!(matches!(l.accept(), Err(PipeError::Io(_))));
+            drop(client);
+            assert_name_held(&name);
+
+            l.name = real_name;
+            let client_name = name.clone();
+            let client = std::thread::spawn(move || connect_when_free(&client_name));
+            l.accept().unwrap();
+            client.join().unwrap();
+        }
+
+        #[test]
+        fn denied_replacement_is_name_taken_until_rearmed() {
+            let name = test_name("denied");
+            let mut l = PipeListener::bind(&name).unwrap();
+            // A pipe whose DACL admits nobody, so adding an instance is denied.
+            let denied = wide(&test_name("denied-other"));
+            let nobody = Local::from_sddl("D:P").unwrap();
+            let _other = PipeListener::instance(&denied, &nobody, true).unwrap();
+
+            let client = connect(&name).unwrap();
+            let real_name = std::mem::replace(&mut l.name, denied);
+            assert!(matches!(l.accept(), Err(PipeError::NameTaken)));
+            drop(client);
+            assert!(matches!(l.rearm(), Err(PipeError::NameTaken)));
+            assert_name_held(&name);
+
+            // Usable again without a client having to connect first.
+            l.name = real_name;
+            l.rearm().unwrap();
+            let _client = connect(&name).unwrap();
+            l.accept().unwrap();
+            assert_name_held(&name);
         }
 
         #[test]

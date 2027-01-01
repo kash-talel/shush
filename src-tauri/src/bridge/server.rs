@@ -30,6 +30,8 @@ const RATE_LIMIT: usize = 30;
 const RATE_WINDOW: Duration = Duration::from_secs(1);
 /// Most connections served at once; more are dropped unread.
 const MAX_CONNECTIONS: usize = 8;
+/// Pause before trying again after accepting failed.
+const ACCEPT_RETRY: Duration = Duration::from_millis(200);
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
@@ -101,7 +103,21 @@ pub fn start(app: AppHandle) {
                         LIVE.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
-                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                Err(PipeError::NameTaken) => {
+                    // We may no longer add instances to our own name, so no
+                    // client can be served: say so in Settings until we can.
+                    // Waiting in accept() instead would keep the warning up
+                    // (and pairing off) until some client happens to connect.
+                    state.set_serving(Serving::NameTaken);
+                    loop {
+                        std::thread::sleep(ACCEPT_RETRY);
+                        if listener.rearm().is_ok() {
+                            break;
+                        }
+                    }
+                    state.set_serving(Serving::Yes);
+                }
+                Err(_) => std::thread::sleep(ACCEPT_RETRY),
             }
         }
     });
