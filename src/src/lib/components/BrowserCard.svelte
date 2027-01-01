@@ -22,7 +22,10 @@
   let { onchanged = () => {} }: { onchanged?: () => void } = $props();
 
   let info = $state<BridgeInfo | null>(null);
-  let error = $state<CmdError | null>(null);
+  // Kept apart so a failing refresh (also the 2 s poll) cannot hide why an action failed.
+  let actionError = $state<CmdError | null>(null);
+  let refreshError = $state<CmdError | null>(null);
+  const error = $derived(actionError ?? refreshError);
   let busy = $state(false);
   let support = $state<BrowserSupport | null>(null);
   // Counted down locally between polls so the countdown is smooth.
@@ -31,17 +34,19 @@
   async function refresh() {
     // Separate calls, so a failing bridge (e.g. the vault just locked) does not
     // leave the browser-support toggle on a stale state.
+    let failed: CmdError | null = null;
     try {
       info = await bridgeState();
       secondsLeft = info.code?.seconds_left ?? 0;
     } catch (e) {
-      error = toCmdError(e);
+      failed = toCmdError(e);
     }
     try {
       support = await browserSupportStatus();
     } catch (e) {
-      error = toCmdError(e);
+      failed = toCmdError(e);
     }
+    refreshError = failed;
   }
 
   $effect(() => {
@@ -56,11 +61,11 @@
 
   async function run(f: () => Promise<unknown>) {
     busy = true;
-    error = null;
+    actionError = null;
     try {
       await f();
     } catch (e) {
-      error = toCmdError(e);
+      actionError = toCmdError(e);
     } finally {
       // Stay busy until the refresh lands, so a second click cannot race it.
       await refresh();
