@@ -263,6 +263,16 @@
         "filter": "rust-test"
       },
       {
+        "name": "cargo clippy (no-network)",
+        "cmd": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-default-features --message-format=short -- -D warnings",
+        "filter": "clippy"
+      },
+      {
+        "name": "cargo test (no-network)",
+        "cmd": "cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features -q",
+        "filter": "rust-test"
+      },
+      {
         "name": "npm run check",
         "cmd": "npm run check --silent",
         "parallel": true,
