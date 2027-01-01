@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.3.1](https://github.com/kash-talel/shush/compare/v0.3.0...v0.3.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **#247:** Windows Hello follow-ups ([#344](https://github.com/kash-talel/shush/issues/344)) ([72c08d7](https://github.com/kash-talel/shush/commit/72c08d7afc84d350df9be7d8a3a216ac52f04562))
+* **#252:** send recover, reload and backup passwords as wiped binary frames ([#385](https://github.com/kash-talel/shush/issues/385)) ([3dc497c](https://github.com/kash-talel/shush/commit/3dc497cbeb219ae28d756b7a7d6653070b527366))
+* **#253:** wipe the IPC buffer without writing through a shared slice ([#390](https://github.com/kash-talel/shush/issues/390)) ([2ecf0a8](https://github.com/kash-talel/shush/commit/2ecf0a80be06f665f73fb60b2b4bd3089ee21ba8))
+* **#254:** report unrun coverage, check contract changes, reliable E2E dialogs ([#393](https://github.com/kash-talel/shush/issues/393)) ([e5df314](https://github.com/kash-talel/shush/commit/e5df3145c20804a2b5bed33a799e00ee7c9df54d))
+* **#256:** match deleted-login digests across vaults with their own identity keys ([#394](https://github.com/kash-talel/shush/issues/394)) ([bcdf418](https://github.com/kash-talel/shush/commit/bcdf4185967ee2ed32c918a47e8746dd539a953e))
+* **#260:** verify browser signature, idle-release notice, ask-before-fill ([#396](https://github.com/kash-talel/shush/issues/396)) ([82c4245](https://github.com/kash-talel/shush/commit/82c4245df3fd9418b14e10f3eacbdb52cac2319e))
+* **#263:** scan executable readable pages and partial reads in the memory scanner ([#398](https://github.com/kash-talel/shush/issues/398)) ([901fcce](https://github.com/kash-talel/shush/commit/901fccead1d03eca025b6ee14ec0d5ee5462a547))
+* **#266:** relaunch shush when install-main fails after closing it ([#399](https://github.com/kash-talel/shush/issues/399)) ([56a7070](https://github.com/kash-talel/shush/commit/56a7070bba88973a88c8966da80fc7e8c29b928e))
+* **#289:** report no-network update refusals as air-gapped ([#404](https://github.com/kash-talel/shush/issues/404)) ([268ced9](https://github.com/kash-talel/shush/commit/268ced9b162cbb7ca0cd6947bd54997ffd208dad))
+* **#347:** model per role and agy usage-limit detection ([#369](https://github.com/kash-talel/shush/issues/369)) ([03fa6f7](https://github.com/kash-talel/shush/commit/03fa6f7ed8ec0b051d801c55531b6a181ce39cec))
+* **#348:** refuse a rekey commit after the vault was locked and unlocked mid-rekey ([#375](https://github.com/kash-talel/shush/issues/375)) ([996e9d2](https://github.com/kash-talel/shush/commit/996e9d2c38cd4f75b913f597e61610065f6617a7))
+* **#355:** show staged update warnings whatever the check mode ([#376](https://github.com/kash-talel/shush/issues/376)) ([cd10799](https://github.com/kash-talel/shush/commit/cd107993afcdf6d09a25712d55a427c99b63af1c))
+* **#358:** evict Hello session on every password unlock ([#372](https://github.com/kash-talel/shush/issues/372)) ([a07fbdc](https://github.com/kash-talel/shush/commit/a07fbdcdf502a0746d8b03aa6c47fc68182a95e5))
+* **#360:** refuse autotype_take for a paused pairing ([#378](https://github.com/kash-talel/shush/issues/378)) ([66ea572](https://github.com/kash-talel/shush/commit/66ea5728bbfc8115248bf1f7ba2102c148a58dd4))
+* **#362:** damaged-vault lock screen recovery and messages ([#380](https://github.com/kash-talel/shush/issues/380)) ([efb113c](https://github.com/kash-talel/shush/commit/efb113cee29d35aeb1537289b1f1025c803a8f03))
+* **#363:** put vault_format in release.json so the format-change warning can show ([#383](https://github.com/kash-talel/shush/issues/383)) ([0ee3dc8](https://github.com/kash-talel/shush/commit/0ee3dc888a7a238afd4fd7d792726f8c901e877e))
+* **ci:** retry the Pages deploy once when the artifact lookup lags ([#371](https://github.com/kash-talel/shush/issues/371)) ([9824a3f](https://github.com/kash-talel/shush/commit/9824a3ff0f203d7cb89214c0602dae698601ada3))
+* **pipeline:** /issue dispatcher hands the pre-brief to the worker ([#374](https://github.com/kash-talel/shush/issues/374)) ([ee6b570](https://github.com/kash-talel/shush/commit/ee6b570db2665c1beabec526369a565086fff79e))
+* silence release-build dead_code and unused_mut warnings ([#342](https://github.com/kash-talel/shush/issues/342)) ([e8f8611](https://github.com/kash-talel/shush/commit/e8f861161ad70f101b77b83bec69699bc45adde6))
+* **ui:** handle double-clicks and the busy state on the jewel case ([#382](https://github.com/kash-talel/shush/issues/382)) ([80a4f66](https://github.com/kash-talel/shush/commit/80a4f66c49214ef2a90b00852c7d314498982e56))
+
 ## [0.3.0](https://github.com/kash-talel/shush/compare/v0.2.0...v0.3.0) (2026-12-06)
 
 
