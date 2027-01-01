@@ -91,6 +91,7 @@ pub fn start(app: AppHandle) {
         loop {
             match listener.accept() {
                 Ok(conn) => {
+                    state.set_serving(Serving::Yes);
                     if LIVE.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                         LIVE.fetch_sub(1, Ordering::SeqCst);
                         continue; // dropped: closes the pipe
@@ -101,7 +102,14 @@ pub fn start(app: AppHandle) {
                         LIVE.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
-                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                Err(e) => {
+                    // We may no longer add instances to our own name: say so
+                    // in Settings until a connection gets through again.
+                    if matches!(e, PipeError::NameTaken) {
+                        state.set_serving(Serving::NameTaken);
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
             }
         }
     });
