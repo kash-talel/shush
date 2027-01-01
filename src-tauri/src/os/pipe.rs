@@ -276,6 +276,14 @@ mod imp {
             }
         }
 
+        /// Replaces the pending instance with a fresh one; fails while new
+        /// instances cannot be created. The old one is closed only after the
+        /// new one exists, so the name stays held.
+        pub fn rearm(&mut self) -> Result<(), PipeError> {
+            self.next = Self::instance(&self.name, &self.sd, false)?;
+            Ok(())
+        }
+
         /// Returns the pending instance to the not-connected state, keeping its
         /// handle (and so the name).
         fn disconnect(&self) -> io::Result<()> {
@@ -437,6 +445,30 @@ mod imp {
             let client = std::thread::spawn(move || connect_when_free(&client_name));
             l.accept().unwrap();
             client.join().unwrap();
+        }
+
+        #[test]
+        fn denied_replacement_is_name_taken_until_rearmed() {
+            let name = test_name("denied");
+            let mut l = PipeListener::bind(&name).unwrap();
+            // A pipe whose DACL admits nobody, so adding an instance is denied.
+            let denied = wide(&test_name("denied-other"));
+            let nobody = Local::from_sddl("D:P").unwrap();
+            let _other = PipeListener::instance(&denied, &nobody, true).unwrap();
+
+            let client = connect(&name).unwrap();
+            let real_name = std::mem::replace(&mut l.name, denied);
+            assert!(matches!(l.accept(), Err(PipeError::NameTaken)));
+            drop(client);
+            assert!(matches!(l.rearm(), Err(PipeError::NameTaken)));
+            assert_name_held(&name);
+
+            // Usable again without a client having to connect first.
+            l.name = real_name;
+            l.rearm().unwrap();
+            let _client = connect(&name).unwrap();
+            l.accept().unwrap();
+            assert_name_held(&name);
         }
 
         #[test]
