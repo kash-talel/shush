@@ -1,8 +1,8 @@
 {
     "kit":  "claude-setup",
-    "commit":  "060c4dd4a2cb7d7b5b8ee0fdfcbd34036d903b14",
+    "commit":  "6db7ee6e2d3a284fbf093b7dbd8cec68db6dfbce",
     "dirty":  false,
-    "synced":  "2026-12-28T21:52:49Z",
+    "synced":  "2027-01-01T17:05:33Z",
     "files":  [
                   {
                       "path":  ".claude/scripts/agy-gate.ps1",
@@ -22,7 +22,7 @@
                   },
                   {
                       "path":  ".claude/scripts/Claim.ps1",
-                      "sha256":  "68457EC06AD6C9C1AA8422E05B64BE7E55126C5DD6902F2C42C72CF777BF3BAE"
+                      "sha256":  "1B37BD27441DA62B4B0358DB861261F21E8C8261FF187D3B915B32335D93BE28"
                   },
                   {
                       "path":  ".claude/scripts/Guard.ps1",
@@ -58,7 +58,7 @@
                   },
                   {
                       "path":  ".claude/scripts/issue-finish.ps1",
-                      "sha256":  "FA1E752E89F01BBB83E07732FC133EB8C3D4B268B5CE58B471349BE6BC6A6789"
+                      "sha256":  "59B0286093670F0010752FC0BB32031D6DA919A741450EC0D556190C6227FA2E"
                   },
                   {
                       "path":  ".claude/scripts/issue-next.ps1",
@@ -66,7 +66,7 @@
                   },
                   {
                       "path":  ".claude/scripts/issue-report.ps1",
-                      "sha256":  "09A5128FF7B6E9E1F54181C10B58CC85C6DC72C6A64A2151D0CC71470A59C23A"
+                      "sha256":  "1F8E02F1BAA770AE4DD64F89AA06D799D1BF9CC26C4B292583FE3A98BD6CAA11"
                   },
                   {
                       "path":  ".claude/scripts/issue-worktree.ps1",
@@ -106,7 +106,7 @@
                   },
                   {
                       "path":  ".claude/agents/issue-worker.md",
-                      "sha256":  "CD6EE69EA0695B165E5C120233BAFBFE8EC32508F90CB714D9AC94D69C2BE3E1"
+                      "sha256":  "0195149EA064E677D50DE98DE49C9D036C35DB4070E0C6DC9B2F41CC21BEF28F"
                   },
                   {
                       "path":  ".claude/agents/pr-reviewer.md",

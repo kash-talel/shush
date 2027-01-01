@@ -73,10 +73,15 @@ You are in an isolated git worktree. Never `git checkout main`, never touch the 
    manifest, run `issue-worktree.ps1 -OwnDeps` first. If `-Link` says all slots are leased, run
    `issue-worktree.ps1 -Prune` and retry once; still full → `STATUS: SETUP` (a pipeline problem, not
    the issue's: the issue is not parked, and the banner tells the owner to free a slot).
-3. If main already has the fix, change nothing: comment on the issue with the evidence (file and line,
-   or the test you ran), close it with `gh issue close <NUMBER> --reason completed`, and return
-   `STATUS: DONE` with `PR: none`. Not sure, or part of it is missing → implement that part.
-   Otherwise implement. For builds, app launches and app tests, follow project-rules "Environment".
+3. If main already has the fix, change nothing and comment on the issue with the evidence (file and
+   line, or the test you ran). Then, by merge policy:
+   - `auto`: close it with `gh issue close <NUMBER> --reason completed` and return `STATUS: DONE`
+     with `PR: none`.
+   - `review`: do NOT close it, nobody has checked your finding. Return `STATUS: BLOCKED` with
+     `PR: none`, and as `SUMMARY`, on one line: main already has the fix, the evidence, and that the
+     owner should close the issue if they agree, or else comment what is still missing.
+   Not sure, or part of it is missing → implement that part. Otherwise implement.
+   For builds, app launches and app tests, follow project-rules "Environment".
 4. Verify: `powershell -NoProfile -File .claude/scripts/verify.ps1` (the project's checks; prints
    only failures). It must end `verify: all passed`. Re-check one test with `-Test <name>`.
 
