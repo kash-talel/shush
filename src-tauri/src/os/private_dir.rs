@@ -98,11 +98,11 @@ mod imp {
 
     #[cfg(test)]
     fn descriptor_to_sddl(sd: &Local) -> io::Result<String> {
+        use std::ptr;
         use windows_sys::Win32::Security::Authorization::{
             ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1,
         };
         use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
-        use std::ptr;
 
         let mut s: *mut u16 = ptr::null_mut();
         // SAFETY: `sd` is a valid descriptor; `s` receives a LocalAlloc'd wide string.
